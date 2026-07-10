@@ -35,7 +35,7 @@
 
 ## Overview
 
-ZLT-S20-UNLOCKER is a standalone desktop application for low-level interaction with 237-based router firmware. A local Flask backend communicates with the target device over HTTP, Telnet, SSH, or ADB, and a `pywebview` front end presents the results in a native window.
+ZLT-S20-UNLOCKER is a standalone desktop application for low-level interaction with 237-based router firmware of ZLT-S20. A local Flask backend communicates with the target device over HTTP, Telnet, SSH, or ADB, and a `pywebview` front end presents the results in a native window.
 
 The project was built to investigate what these devices expose at the firmware and service level. It was never brought to production quality, and the status below reflects the actual code rather than the intended feature set.
 
@@ -68,7 +68,7 @@ Status below reflects the current source, not the original design intent.
 | Device | Compatibility |
 |:---|:---:|
 | ZLT-S20 series | Partial |
-| 237-BASE series | Full |
+| ZLT-S20 series | Full(237 ONLY) |
 
 Compatibility depends on firmware version. The vendor has since patched the APIs this tool relies on, so results will vary by device — see [Legal notice](#legal-notice) for the specifics.
 
