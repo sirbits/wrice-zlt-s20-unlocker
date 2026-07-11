@@ -1,7 +1,7 @@
 <div align="center">
   <img height="64" alt="icon" src="https://github.com/user-attachments/assets/5c263fe9-191d-4420-b714-f8f579198f65" />
 
-  <h1>ZLT-S20-UNLOCKER</h1>
+  <h1>ZLT S20 UNLOCKER</h1>
 
   <p>A firmware analysis and device-management tool for the ZLT S20 / 237-based router family.</p>
 
