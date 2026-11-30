@@ -191,7 +191,10 @@
       if (typeof d.bars === "number"){
         [...bars.children].forEach((b,i)=>b.classList.toggle("on", i < d.bars));
       }
-      if (d.status){ status.textContent = d.status;
+      // NB: `status` must be looked up explicitly - the bare global `status`
+      // resolves to window.status (a built-in string), NOT this element, so
+      // `status.textContent=...` silently no-ops and the text stays stuck.
+      if (d.status){ document.getElementById("status").textContent = d.status;
         dot.style.background = d.reachable ? "var(--ok)" : "var(--bad)"; }
       // Show the login box only when auto-login failed and we are not locked.
       var box = document.getElementById("login");

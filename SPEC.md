@@ -92,6 +92,11 @@ Status: [x]=done+in repo, [~]=partial, [ ]=pending.
 - [x] GUI: contrast/readability fix. Console was too dark to read; lifted _CSS tokens (bg #161a20, ink #e4e8ed/#fff, brighter muted #a6b1bd, teal accent #64d8c6), base font 13->14px, brighter buttons/inputs/tables, h3 + nav use full-contrast ink.
 - [ ] Enumerate ALL hidden goforms; especially hidden enables for telnetd / dropbear(ssh) / adbd. NB engineers may REMOVE those binaries, so also find the best-available path.
 - [ ] Best CARRIER unlock (SIM/network unlock) path - supersede the old temp method. Investigate AT unlock (AT+CLCK / vendor), nv simlock params, and the AMT path (AmtTool.exe is Enigma-packed; protocol needs a USB capture).
+- [x] BUG: app stuck on "Detecting device...". Root cause: index.html referenced the status element via the bare global `status`, which resolves to the built-in window.status STRING, not the element, so the text never updated (device/fw/signal did). Detection itself works on the RR21S build. Fixed: look up #status via getElementById.
+- [x] App WINDOW rounded corners + translucent (NOT square). transparent=True makes the window layered so DWM/Win32 rounding is ignored; instead round the body's own translucent fill (index.html body border-radius:13px, inner panel 11px). "No border-radius" was only ever about the web CONSOLE pages, never the app window.
+- [ ] Port EVERY old-app function into the new app via the BETTER path (web-API goforms, hidden goforms e.g. setTR069Config, nv/onbox over the root shell) INSTEAD of AT injection.
+- [ ] Keep AT-injection as a FALLBACK only where it actually applies (not every function needs it).
+- DELIVERY NOTE: the user's running app launches from the MAIN checkout; commits must be pulled there (git pull) + the app restarted, or none of this is visible.
 - Process: spec-driven, token-lean; every new request recorded here before coding.
 
 ## Rules
