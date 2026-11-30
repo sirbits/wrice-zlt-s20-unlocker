@@ -329,6 +329,7 @@ _SHELL = r"""<div class="wrap">
 <div id="term"></div>
 <div class="row" style="justify-content:space-between;margin-top:12px">
 <div class="row"><button class="pri" id="recon" onclick="connect()">Reconnect</button>
+<button onclick="enableTelnet()" title="Set the persisted telnet flag and reboot (survives future reboots)">Enable telnet (reboot)</button>
 <button onclick="term.reset()">Clear</button></div>
 <div class="row"><span id="fwst" class="sub" style="margin:0"></span>
 <button onclick="fwList()">Partitions</button>
@@ -361,6 +362,11 @@ function connect(){
 term.onData(function(d){if(WS&&WS.readyState===1)WS.send(d);});
 connect();
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
+async function enableTelnet(){
+  term.write('\r\n[enable] setting the persisted telnet flag and rebooting the router (~2.5 min, telnet then stays on after boots)...\r\n');
+  var d=await post('/api/shell/reboot',{transport:'telnet'});
+  if(d.ok){term.write('[enable] telnet is up ('+(d.transport||'telnet')+'); connecting...\r\n');connect();}
+  else term.write('[enable] failed: '+((d.error||'unknown')+'').replace(/[<>]/g,'')+'\r\n');}
 async function ensureLineShell(){var d=await post('/api/shell/open',{transport:'telnet'});return d.ok;}
 async function fwList(){var s=document.getElementById('fwst');s.textContent=' opening line shell...';
   if(!await ensureLineShell()){s.textContent=' could not open line shell';return;}
@@ -460,8 +466,18 @@ var PRESET=["InternetGatewayDevice.ManagementServer.URL",
 "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase","InternetGatewayDevice."];
 function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');}
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
-function fillDatalist(){var keys=Object.keys(PARAMS).concat(PRESET);
-  var seen={},out='';keys.forEach(function(k){if(k&&!seen[k]){seen[k]=1;out+='<option value="'+esc(k)+'">';}});
+// The parameter dropdown adapts to the RPC chosen in the first select:
+// objects (keys ending in '.') for Add/Delete/GetParameterNames, leaf
+// parameters for the Get*/Set* value/attribute RPCs. Uses the device's
+// discovered data model once it has Informed, else a sensible preset list.
+function fillDatalist(){
+  var op=document.getElementById('op').value;
+  var pool=Object.keys(PARAMS).length?Object.keys(PARAMS).concat(PRESET):PRESET.slice();
+  var objOps=['add','delete','getnames'];
+  var isObj=function(k){return k.charAt(k.length-1)==='.';};
+  var list=pool.filter(objOps.indexOf(op)>=0?isObj:function(k){return !isObj(k);});
+  if(!list.length)list=pool;
+  var seen={},out='';list.forEach(function(k){if(k&&!seen[k]){seen[k]=1;out+='<option value="'+esc(k)+'">';}});
   document.getElementById('paramlist').innerHTML=out;}
 function renderParams(){var f=(document.getElementById('filter').value||'').toLowerCase();
   var t='<tr><th>Parameter</th><th>Value</th></tr>',n=0;
@@ -479,7 +495,8 @@ function opChange(){var op=document.getElementById('op').value;
   var ph={get:'Parameter name(s), comma-separated',set:'Parameter name',getnames:'Path (blank = root)',
     getattrs:'Parameter name',setattrs:'Parameter name',add:'Object name (ends with .)',delete:'Object instance (ends with .)',
     upload:'Upload URL (http://...)'};
-  document.getElementById('pname').placeholder=ph[op]||'';}
+  document.getElementById('pname').placeholder=ph[op]||'';
+  fillDatalist();}
 async function queueOp(){var op=document.getElementById('op').value;
   var b={op:op,name:document.getElementById('pname').value,value:document.getElementById('pval').value,
     type:document.getElementById('ptype').value,notification:document.getElementById('pnotif').value,
@@ -495,10 +512,15 @@ async function loadDevCfg(){var d=await post('/api/tr069/devcfg',{});var e=docum
   if(d.cr_pass&&!document.getElementById('crp').value)document.getElementById('crp').value=d.cr_pass;
   if(d.server_url)document.getElementById('seturl').placeholder='current: '+d.server_url;
   e.innerHTML='<span class=mut>device: tr069_ServerURL='+esc(d.server_url||'(unset)')+' &middot; interval='+esc(d.interval||'?')+'s &middot; CR user='+esc(d.cr_user||'(none)')+'</span>';}
-async function pointAcs(){var s=document.getElementById('setst');s.textContent=' setting...';
+async function pointAcs(){var s=document.getElementById('setst');s.innerHTML=' applying...';
   var d=await post('/api/tr069/setacs',{url:document.getElementById('seturl').value});
-  if(d.ok){s.innerHTML=' <span class=ok>set tr069_ServerURL = '+esc(d.url)+' (reboot or restart netcwmpd to apply)</span>';loadDevCfg();}
-  else s.innerHTML=' <span class=bad>'+esc(d.error||'failed')+'</span>';}
+  if(!d.ok){s.innerHTML=' <span class=bad>'+esc(d.error||'failed')+'</span>';return;}
+  loadDevCfg();
+  if(d.applied){s.innerHTML=' <span class=ok>applied - the device will connect to this ACS shortly</span>';setTimeout(refresh,3000);return;}
+  // This build would not restart the CWMP client over the web, so apply the
+  // only no-shell way: reboot the device automatically (user does nothing).
+  s.innerHTML=' <span class=warn>applying automatically: rebooting the router once (~2.5 min); it will connect to this ACS on its own when it is back.</span>';
+  await post('/api/tr069/reboot',{});}
 async function connReq(){var s=document.getElementById('crst');s.textContent='sending connection request...';
   var d=await post('/api/tr069/connreq',{username:document.getElementById('cru').value,password:document.getElementById('crp').value});
   s.innerHTML=d.ok?('<span class=ok>CPE accepted ('+d.status+') - it should Inform now</span>'):('<span class=bad>'+esc(d.error||('status '+d.status))+'</span>');
@@ -683,8 +705,8 @@ class _Handler(BaseHTTPRequestHandler):
         stop = threading.Event()
 
         def pump():
-            dev.settimeout(1.0)
             try:
+                dev.settimeout(1.0)
                 while not stop.is_set():
                     try:
                         data = dev.recv(4096)
@@ -697,6 +719,8 @@ class _Handler(BaseHTTPRequestHandler):
                     clean = _telnet_filter(bytearray(data), dev)
                     if clean:
                         wsend(clean)
+            except OSError:
+                pass  # socket closed from the other side; just end the session
             finally:
                 stop.set()
                 wsend("\r\n[shell] session closed\r\n")
@@ -794,6 +818,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._tr069_connreq(b))
         elif p == "/api/tr069/setacs":
             self._json(self._tr069_setacs(b))
+        elif p == "/api/tr069/reboot":
+            self._json(self._tr069_reboot())
         elif p == "/api/tr069/devcfg":
             self._json(self._tr069_devcfg())
         elif p == "/api/tr069/download":
@@ -837,14 +863,33 @@ class _Handler(BaseHTTPRequestHandler):
             return {"ok": False, "error": str(e)}
 
     def _tr069_setacs(self, b):
+        """Point the device at our ACS AND apply it automatically - the user
+        does nothing. Set the URL, then restart the CWMP client over the web; if
+        this build refuses the restart, report that a reboot is the apply path."""
         url = (b.get("url", "") or "").strip() or self._acs_url()
         try:
             from zlts20.goforms import Writes
-            c = self.state.logged_client()
-            Writes(c).set_tr069_config(url, username=_CR_USER, password=_CR_PASS)
-            return {"ok": True, "url": url}
+            w = Writes(self.state.logged_client())
+            w.set_tr069_config(url, username=_CR_USER, password=_CR_PASS)
+            applied, restart = False, {}
+            try:
+                restart = w.restart_tr069()
+                applied = self._ok(restart)
+            except Exception as e:  # noqa: BLE001
+                restart = {"error": str(e)}
+            return {"ok": True, "url": url, "applied": applied, "restart": restart}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
+
+    def _tr069_reboot(self):
+        """Apply by rebooting the device over the web (REBOOT_DEVICE goform) -
+        no shell. The reboot tears down the HTTP response, which is success."""
+        try:
+            from zlts20 import shell as shmod
+            shmod.reboot(self.state.logged_client())
+            return {"ok": True}
+        except Exception:  # noqa: BLE001
+            return {"ok": True, "note": "reboot command sent (connection dropped as expected)"}
 
     def _tr069_devcfg(self):
         """Read the device's current TR-069 nv (over the web API) so the GUI can

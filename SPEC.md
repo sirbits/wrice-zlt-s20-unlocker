@@ -102,6 +102,11 @@ Status: [x]=done+in repo, [~]=partial, [ ]=pending.
 - [x] Web console LAYOUT redesign: left sidebar app-shell (brand + vertical nav device/shell/tr-069) replacing the sparse stretched top navbar; content left-aligned, uses the width.
 - [x] Terminal fix: /ws/shell connected an UNAUTH client so the telnet-enable goform silently failed. Now connects if telnet already up, else enables with logged_client(); clearer status when the daemon needs a reboot.
 - [x] App WINDOW rounded reliably: transparent=True made it layered (Win ignores DWM + SetWindowRgn there) so it stayed square. Dropped transparent, resizable=False, round via SetWindowRgn hard clip. Trade-off: no true see-through (soft translucent tint only); acrylic can restore see-through later if wanted.
+- [x] Core UX rule: the user does NOTHING manual (no reboot/shell/cmd knowledge). "Set ACS on device" now APPLIES itself: set URL (setTR069Config) then restart the CWMP client over the web (restartTr069); if the build refuses, auto-reboot via REBOOT_DEVICE goform. /api/tr069/reboot added. No "restart netcwmpd" text shown to the user.
+- [x] WS upgrade fix: BaseHTTPRequestHandler sent HTTP/1.0 101 which browsers reject ("websocket error"); now writes HTTP/1.1 101. Fixes the real terminal + tr069 live push.
+- [x] Terminal reader-thread crash (WinError 10038 on a closed socket) hardened; added "Enable telnet (reboot)" button -> /api/shell/reboot (set persisted flag + reboot) for when live goform enable does not start the daemon.
+- [x] TR-069 Queue-an-RPC: parameter dropdown now adapts to the chosen RPC (objects for Add/Delete/GetParameterNames, leaf params for Get*/Set*), from the discovered data model or a preset list.
+- [ ] TR-069 file transfer BOTH ways, to/from specific locations: Download RPC (ACS->device) + Upload RPC (device->ACS). NB standard TR-069 placement is by FileType (firmware->flash, vendor config, web content), NOT arbitrary paths; arbitrary-path put/get needs the root shell (ties to the telnet-enable work). Current page has Download (push from gui/push-files via this ACS) but no Upload/get and no clear destination UI. DESIGN + build next.
 - Process: spec-driven, token-lean; every new request recorded here before coding.
 
 ## Rules
