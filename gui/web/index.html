@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>wrice ZLT S20</title>
+<style>
+  :root{
+    --bg:#fdfaf7; --paper:#ffffff; --bg2:#faf6f2; --panel:#f4eee8;
+    --line:#cec3ba; --line2:#a99c92; --ink:#25221f; --muted:#5c5751; --dim:#8f877f;
+    --accent:#c15f3c; --accent2:#a84e2f; --accentdim:#f6e7df;
+    --ok:#2f9e6b; --warn:#b07d2b; --bad:#b84a3a;
+    --rail:38px; --gap:6px; --mono:"Cascadia Mono","Consolas",monospace;
+    --sans:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  }
+  :root[data-theme="dark"]{
+    --bg:#201d1b; --paper:#262220; --bg2:#2b2623; --panel:#322c28;
+    --line:#453d37; --line2:#5a4f47; --ink:#f0e9e3; --muted:#b7aca4; --dim:#8c8179;
+    --accentdim:#3a2a22;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:transparent}
+  body{
+    font:12px/1.35 var(--sans); color:var(--ink);
+    -webkit-user-select:none; user-select:none;
+    display:grid; grid-template-columns:1fr var(--rail); gap:var(--gap);
+    padding:var(--gap);
+    background:linear-gradient(160deg,#fdfaf7 0%,#f8efe8 55%,#f3e4da 100%);
+  }
+  :root[data-theme="dark"] body{background:linear-gradient(160deg,#242019,#1e1a18)}
+
+  /* ---- left: main display column ---- */
+  .main{
+    background:var(--paper); border:1px solid var(--line); border-radius:12px;
+    display:flex; flex-direction:column; overflow:hidden;
+  }
+  .hdr{
+    display:flex; align-items:center; gap:8px;
+    padding:9px 11px; border-bottom:1px solid var(--line);
+    background:linear-gradient(145deg,var(--bg2),var(--paper));
+  }
+  .logo{
+    font:800 15px/1 var(--sans); letter-spacing:-.5px; color:var(--ink);
+  }
+  .logo b{color:var(--accent)}
+  .tag{margin-left:auto; font:600 9px/1 var(--mono); letter-spacing:.5px;
+       color:var(--accent2); background:var(--accentdim);
+       padding:4px 7px; border-radius:999px}
+  .body{padding:10px 11px; display:flex; flex-direction:column; gap:9px; flex:1}
+
+  .row{display:flex; align-items:baseline; gap:8px}
+  .k{font:600 9px/1 var(--mono); letter-spacing:.4px; color:var(--dim);
+     text-transform:uppercase; width:52px; flex:none}
+  .v{font:600 12px/1.2 var(--sans); color:var(--ink); word-break:break-all}
+  .v.ok{color:var(--ok)} .v.warn{color:var(--warn)}
+
+  .bars{display:flex; gap:3px; align-items:flex-end; height:18px}
+  .bars i{width:5px; background:var(--line2); border-radius:1px}
+  .bars i.on{background:var(--accent)}
+  .bars i:nth-child(1){height:6px}.bars i:nth-child(2){height:9px}
+  .bars i:nth-child(3){height:12px}.bars i:nth-child(4){height:15px}
+  .bars i:nth-child(5){height:18px}
+
+  .flag{display:flex; align-items:center; gap:6px; margin-top:auto;
+        padding-top:8px; border-top:1px solid var(--line)}
+  .flag .dot{width:7px;height:7px;border-radius:50%;background:var(--warn)}
+  .flag small{font:600 10px/1.3 var(--sans); color:var(--muted)}
+
+  /* ---- right: control rail ---- */
+  .rail{display:flex; flex-direction:column; gap:var(--gap)}
+  .btn{
+    flex:none; height:34px; border:1px solid var(--line); border-radius:9px;
+    background:var(--paper); color:var(--muted);
+    display:grid; place-items:center; cursor:pointer;
+    transition:background .12s,color .12s,border-color .12s,transform .08s;
+  }
+  .btn svg{width:16px;height:16px;display:block}
+  .btn:hover{background:var(--accentdim); color:var(--accent2); border-color:var(--accent)}
+  .btn:active{transform:translateY(1px)}
+  .btn.close:hover{background:#fbe9e5; color:var(--bad); border-color:var(--bad)}
+</style>
+</head>
+<body>
+  <section class="main pywebview-drag-region" id="drag">
+    <div class="hdr">
+      <span class="logo">w<b>rice</b></span>
+      <span class="tag" id="model">ZLT S20</span>
+    </div>
+    <div class="body">
+      <div class="row"><span class="k">Device</span><span class="v" id="device">CPE_S20 / RR21S</span></div>
+      <div class="row"><span class="k">Firmware</span><span class="v" id="fw">S20_1.13.6</span></div>
+      <div class="row">
+        <span class="k">Signal</span>
+        <span class="bars" id="bars"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span>
+        <span class="v" id="rsrp" style="font:600 10px/1 var(--mono);color:var(--muted)">-100 dBm</span>
+      </div>
+      <div class="row"><span class="k">APN</span><span class="v warn" id="apn">mtnwap</span></div>
+      <div class="flag">
+        <span class="dot" id="dot"></span>
+        <small id="status">Detecting device&hellip;</small>
+      </div>
+    </div>
+  </section>
+
+  <nav class="rail">
+    <button class="btn close" title="Close" onclick="API('close')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <button class="btn" title="Minimize" onclick="API('minimize')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12h14"/></svg></button>
+    <button class="btn" title="Theme" onclick="toggleTheme()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1111.2 3 7 7 0 0021 12.8z"/></svg></button>
+    <button class="btn" title="Export data" onclick="API('export_data')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14"/></svg></button>
+    <button class="btn" title="Shell" onclick="API('open_shell')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 7l5 5-5 5M13 17h6"/></svg></button>
+    <button class="btn" title="Disclaimer" onclick="API('disclaimer')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg></button>
+  </nav>
+
+<script>
+  // Call a pywebview api method; no-op (console) when previewed in a browser.
+  function API(name, ...args){
+    var a = window.pywebview && window.pywebview.api;
+    if (a && a[name]) return a[name](...args);
+    console.log("API:", name, args);
+  }
+  function toggleTheme(){
+    var r = document.documentElement;
+    r.dataset.theme = r.dataset.theme === "dark" ? "light" : "dark";
+    API("set_theme", r.dataset.theme);
+  }
+  // Populate from the device when running inside the app.
+  async function refresh(){
+    try{
+      var a = window.pywebview && window.pywebview.api;
+      if (!a || !a.snapshot) return;              // browser preview: keep mock
+      var d = await a.snapshot();
+      if (!d) return;
+      if (d.model)  model.textContent  = d.model;
+      if (d.device) device.textContent = d.device;
+      if (d.fw)     fw.textContent     = d.fw;
+      if (d.apn){ apn.textContent = d.apn; apn.className = "v" + (d.apn==="internet"?" ok":" warn"); }
+      if (d.rsrp)   rsrp.textContent   = d.rsrp + " dBm";
+      if (typeof d.bars === "number"){
+        [...bars.children].forEach((b,i)=>b.classList.toggle("on", i < d.bars));
+      }
+      if (d.status){ status.textContent = d.status;
+        dot.style.background = d.reachable ? "var(--ok)" : "var(--bad)"; }
+    }catch(e){ /* keep placeholder */ }
+  }
+  window.addEventListener("pywebviewready", refresh);
+  setTimeout(refresh, 400);
+
+  // Lightweight in-window toast (used by export / shell / disclaimer).
+  window.__toast = function(msg){
+    var t = document.getElementById("toast");
+    if(!t){ t = document.createElement("div"); t.id="toast";
+      t.style.cssText="position:fixed;left:8px;right:46px;bottom:8px;z-index:9;"
+        +"padding:9px 11px;border:1px solid var(--line);border-radius:10px;"
+        +"background:var(--paper);color:var(--ink);font:600 11px/1.4 var(--sans);"
+        +"box-shadow:0 8px 20px rgba(60,40,30,.18)";
+      document.body.appendChild(t); }
+    t.textContent = msg; t.style.display="block";
+    clearTimeout(window.__tt); window.__tt=setTimeout(()=>t.style.display="none",4200);
+  };
+</script>
+</body>
+</html>
