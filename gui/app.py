@@ -329,8 +329,14 @@ def main() -> int:
         "wrice ZLT S20",
         url=str(WEB / "index.html"),
         width=WIN_W, height=WIN_H,
-        frameless=True, easy_drag=False, on_top=False, transparent=True,
+        # NB: NOT transparent=True. A transparent pywebview window is layered
+        # (WS_EX_LAYERED), and Windows ignores BOTH DWM corner rounding and
+        # SetWindowRgn on layered windows - so the corners stay square. A normal
+        # (opaque) window lets SetWindowRgn hard-clip the rounded corners, which
+        # is the only reliable way to round a frameless window here.
+        frameless=True, easy_drag=False, on_top=False,
         background_color=CLAY, text_select=False,
+        resizable=False,
         min_size=(WIN_W, WIN_H),
         js_api=api,
     )

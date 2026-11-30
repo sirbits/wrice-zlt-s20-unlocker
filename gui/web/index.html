@@ -20,15 +20,15 @@
   }
   *{box-sizing:border-box}
   html,body{margin:0;height:100%;overflow:hidden;background:transparent}
-  /* The window is frameless + transparent, so DWM corner rounding is ignored
-     (layered windows). Round the body's own translucent fill instead: the area
-     outside the radius stays fully transparent, so the WINDOW looks rounded. */
+  /* The window corners are rounded by a Win32 SetWindowRgn clip in app.py
+     (reliable on a normal, non-layered window). So the body fills the full
+     rectangle edge-to-edge and lets the region do the rounding - no CSS radius
+     here, or a thin clay sliver would show inside the arc. */
   body{
     font:12px/1.35 var(--sans); color:var(--ink);
     -webkit-user-select:none; user-select:none;
     display:grid; grid-template-columns:1fr var(--rail); gap:var(--gap);
     padding:var(--gap);
-    border-radius:13px;
     background:linear-gradient(160deg,rgba(253,250,247,.80) 0%,rgba(248,239,232,.80) 55%,rgba(243,228,218,.80) 100%);
   }
   :root[data-theme="dark"] body{background:linear-gradient(160deg,rgba(36,32,25,.82),rgba(30,26,24,.82))}

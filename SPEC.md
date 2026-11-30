@@ -98,6 +98,10 @@ Status: [x]=done+in repo, [~]=partial, [ ]=pending.
 - [ ] Keep AT-injection as a FALLBACK only where it actually applies. NB the web-API goform is primary for every ported function; AT fallback needs firmware-specific AT strings from a USB capture (per SPEC AMT note), so it is not wired yet - add per-function once the AT strings exist.
 - [x] Web CONSOLE corners square again (app WINDOW stays rounded); console theme still light pending the user's own palette (they said "something else", will specify).
 - DELIVERY NOTE: the user's running app launches from the MAIN checkout; commits must be pulled there (git pull) + the app restarted, or none of this is visible.
+- [x] TR-069 CR username/password AUTO-FILLED when gettable: /api/tr069/devcfg reads tr069_ConnectionRequestUname/Password (logged client); falls back to the last Inform's ManagementServer.ConnectionRequest* params, then to our ACS's own creds (_CR_USER/_CR_PASS = zlts20) so the fields fill with creds that authenticate on units we pointed. This unit reports CR user=(none), so the fallback is why it is not blank.
+- [x] Web console LAYOUT redesign: left sidebar app-shell (brand + vertical nav device/shell/tr-069) replacing the sparse stretched top navbar; content left-aligned, uses the width.
+- [x] Terminal fix: /ws/shell connected an UNAUTH client so the telnet-enable goform silently failed. Now connects if telnet already up, else enables with logged_client(); clearer status when the daemon needs a reboot.
+- [x] App WINDOW rounded reliably: transparent=True made it layered (Win ignores DWM + SetWindowRgn there) so it stayed square. Dropped transparent, resizable=False, round via SetWindowRgn hard clip. Trade-off: no true see-through (soft translucent tint only); acrylic can restore see-through later if wanted.
 - Process: spec-driven, token-lean; every new request recorded here before coding.
 
 ## Rules

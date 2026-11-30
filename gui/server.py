@@ -38,6 +38,10 @@ HOST_BIND = "127.0.0.1"
 PUSH_DIR = Path(__file__).resolve().parent / "push-files"
 VENDOR_DIR = Path(__file__).resolve().parent / "web" / "vendor"
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+# Connection-request creds our ACS sets when it points a device, so the CR
+# fields can auto-fill with creds that actually authenticate on our units.
+_CR_USER = "zlts20"
+_CR_PASS = "zlts20"
 
 
 class _State:
@@ -71,16 +75,18 @@ class _State:
 
 def _page(title: str, body: str) -> bytes:
     tl = title.lower()
-    nav = ('<div class="topbar"><span class="brand">wrice <b>//</b> ZLT S20</span>'
-           '<nav><a href="/device"%s>device</a><a href="/shell"%s>shell</a>'
-           '<a href="/tr069"%s>tr-069</a></nav></div>'
-           % (' class="on"' if "device" in tl else "",
-              ' class="on"' if "shell" in tl else "",
-              ' class="on"' if "069" in title or "ACS" in title else ""))
+    def on(k):
+        return ' class="on"' if k else ''
+    side = ('<aside class="side"><div class="side-brand">wrice<span>ZLT S20</span></div>'
+            '<nav><a href="/device"%s>Device</a><a href="/shell"%s>Shell</a>'
+            '<a href="/tr069"%s>TR-069</a></nav>'
+            '<div class="side-foot">local console</div></aside>'
+            % (on("device" in tl), on("shell" in tl),
+               on("069" in title or "ACS" in title)))
     html = ('<!doctype html><html><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>%s</title>%s</head><body>%s%s</body></html>'
-            % (title, _CSS, nav, body))
+            '<title>%s</title>%s</head><body>%s<main class="main">%s</main></body></html>'
+            % (title, _CSS, side, body))
     return html.encode("utf-8")
 
 
@@ -189,15 +195,19 @@ _CSS = r"""<style>
 --mono:"Cascadia Mono","JetBrains Mono","Consolas",ui-monospace,monospace;
 --sans:"Inter","Segoe UI",system-ui,sans-serif}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);font:14px/1.5 var(--sans);color:var(--ink);min-height:100vh}
-.wrap{max-width:880px;margin:0 auto;padding:0 22px 64px}
-.topbar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:14px;
-padding:13px 22px;margin:0 -22px 22px;background:rgba(241,236,229,.92);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
-.brand{font:700 15px var(--sans);color:var(--ink2);letter-spacing:-.2px}.brand b{color:var(--accent)}
-.topbar nav{display:flex;gap:4px;margin-left:auto}
-.topbar nav a{font:600 13px var(--sans);color:var(--muted);text-decoration:none;padding:6px 14px;border-radius:7px}
-.topbar nav a:hover{color:var(--ink);background:var(--panel2)}
-.topbar nav a.on{color:var(--accent);background:var(--accentdim)}
+body{margin:0;background:var(--bg);font:14px/1.5 var(--sans);color:var(--ink);height:100vh;display:flex}
+.side{width:196px;flex:none;background:var(--panel);border-right:1px solid var(--line);
+display:flex;flex-direction:column;padding:20px 14px;height:100vh;position:sticky;top:0}
+.side-brand{font:800 18px var(--sans);color:var(--ink2);letter-spacing:-.4px;padding:0 10px;margin-bottom:26px}
+.side-brand span{display:block;font:600 10px var(--mono);color:var(--muted);letter-spacing:1.5px;margin-top:3px}
+.side nav{display:flex;flex-direction:column;gap:2px}
+.side nav a{font:600 13.5px var(--sans);color:var(--muted);text-decoration:none;padding:10px 12px;
+border-left:2px solid transparent}
+.side nav a:hover{color:var(--ink);background:var(--panel2)}
+.side nav a.on{color:var(--accent2);background:var(--accentdim);border-left-color:var(--accent)}
+.side-foot{margin-top:auto;font:11px var(--mono);color:var(--muted);padding:0 12px}
+.main{flex:1;min-width:0;height:100vh;overflow:auto}
+.wrap{max-width:1080px;margin:0;padding:6px 36px 72px}
 h1{font:700 22px/1.2 var(--sans);margin:22px 0 18px;color:var(--ink2);letter-spacing:-.4px}
 h3{font:600 11px var(--sans);margin:0 0 14px;color:var(--muted);text-transform:uppercase;letter-spacing:1.2px}
 .sub{color:var(--muted);margin:0 0 14px;font-size:13px}
@@ -643,14 +653,20 @@ class _Handler(BaseHTTPRequestHandler):
                     pass
 
         host = self.state.device_host
-        try:
-            res = shmod.enable_shell(self.state.client(), host)
-            port = res.get("telnet_port") or shmod.first_open(host, shmod.TELNET_PORTS)
-        except Exception as e:  # noqa: BLE001
-            wsend("\r\n[shell] enable failed: %s\r\n" % e)
-            return
+        # If telnet is already listening, connect straight away; otherwise the
+        # enable goform needs an AUTHENTICATED client, so use logged_client().
+        res = {}
+        port = shmod.first_open(host, shmod.TELNET_PORTS)
         if not port:
-            tail = " (reboot to apply)" if res.get("needs_reboot") else ""
+            try:
+                res = shmod.enable_shell(self.state.logged_client(), host)
+                port = res.get("telnet_port") or shmod.first_open(host, shmod.TELNET_PORTS)
+            except Exception as e:  # noqa: BLE001
+                wsend("\r\n[shell] enable failed (login first in the app?): %s\r\n" % e)
+                return
+        if not port:
+            tail = (" - reboot the device to start it" if res.get("needs_reboot")
+                    else " (flag set; it may need a reboot)")
             wsend("\r\n[shell] telnet daemon not listening%s\r\n" % tail)
             return
         try:
@@ -821,7 +837,7 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             from zlts20.goforms import Writes
             c = self.state.logged_client()
-            Writes(c).set_tr069_config(url, username="zlts20", password="zlts20")
+            Writes(c).set_tr069_config(url, username=_CR_USER, password=_CR_PASS)
             return {"ok": True, "url": url}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
@@ -836,9 +852,22 @@ class _Handler(BaseHTTPRequestHandler):
             d = c.get(*keys, multi=True)
             if not isinstance(d, dict):
                 d = {}
-            return {"ok": True,
-                    "cr_user": d.get("tr069_ConnectionRequestUname", "") or "",
-                    "cr_pass": d.get("tr069_ConnectionRequestPassword", "") or "",
+            cr_user = d.get("tr069_ConnectionRequestUname", "") or ""
+            cr_pass = d.get("tr069_ConnectionRequestPassword", "") or ""
+            # The ACS also knows the creds it received in the last Inform's
+            # GetParameterValues (ManagementServer.ConnectionRequest*).
+            st = self.state.acs.state(self._acs_url())
+            params = st.get("params", {}) if isinstance(st, dict) else {}
+            cr_user = cr_user or params.get(
+                "InternetGatewayDevice.ManagementServer.ConnectionRequestUsername", "")
+            cr_pass = cr_pass or params.get(
+                "InternetGatewayDevice.ManagementServer.ConnectionRequestPassword", "")
+            # Last resort: the creds OUR ACS set when it pointed this device, so
+            # a connection request authenticates on units we configured.
+            src = "device"
+            if not cr_user:
+                cr_user, cr_pass, src = _CR_USER, _CR_PASS, "acs-default"
+            return {"ok": True, "cr_user": cr_user, "cr_pass": cr_pass, "cr_src": src,
                     "server_url": d.get("tr069_ServerURL", "") or "",
                     "interval": d.get("tr069_PeriodicInformInterval", "") or ""}
         except Exception as e:  # noqa: BLE001
