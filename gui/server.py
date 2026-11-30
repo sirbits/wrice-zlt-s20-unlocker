@@ -457,7 +457,8 @@ _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
 <option value="reboot">Reboot</option>
 <option value="factory">FactoryReset</option>
 </select>
-<input id="pname" list="paramlist" placeholder="Parameter / object name" style="min-width:330px">
+<select id="pdd" onchange="if(this.value)document.getElementById('pname').value=this.value" title="available parameters (from the device data model or presets)" style="min-width:200px"><option value="">pick a parameter...</option></select>
+<input id="pname" list="paramlist" placeholder="or type a parameter / object name" style="min-width:260px">
 <input id="pval" list="vallist" placeholder="Value" style="display:none">
 <select id="ptype" style="display:none">
 <option value="string">string</option><option value="unsignedInt">unsignedInt</option>
@@ -477,13 +478,14 @@ _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
 <div class="card"><h3>Files &mdash; device &harr; ACS</h3>
 <div class="grid">
 <div><div class="sub" style="margin:0 0 7px"><b style="color:var(--ink)">Send to device</b> (Download)</div>
-<div class="row"><select id="pf"></select>
+<div class="row"><input type="file" id="fileUp" onchange="uploadLocal()" title="pick a file from your computer"></div>
+<div class="row" style="margin-top:8px"><select id="pf"></select>
 <select id="ft"><option value="1 Firmware Upgrade Image">Firmware (flashes)</option>
 <option value="3 Vendor Configuration File">Vendor config (applies)</option>
 <option value="2 Web Content">Web content</option></select>
 <button class="pri" onclick="pushFile()">Send</button></div>
 <div id="pfst" class="sub" style="margin-top:6px"></div>
-<div class="sub" style="margin-top:4px">From <code>gui/push-files/</code>. Destination is set by the file type - TR-069 has no arbitrary paths (use Shell for that).</div></div>
+<div class="sub" style="margin-top:4px">Pick a file from your PC (or one already in <code>gui/push-files/</code>). Destination on the device is set by the file type - TR-069 has no arbitrary paths (use Shell for that).</div></div>
 <div><div class="sub" style="margin:0 0 7px"><b style="color:var(--ink)">Get from device</b> (Upload)</div>
 <div class="row"><select id="upft"><option value="1 Vendor Configuration File">Vendor config</option>
 <option value="2 Vendor Log File">Vendor log</option></select>
@@ -517,8 +519,10 @@ function fillDatalist(){
   var isObj=function(k){return k.charAt(k.length-1)==='.';};
   var list=pool.filter(objOps.indexOf(op)>=0?isObj:function(k){return !isObj(k);});
   if(!list.length)list=pool;
-  var seen={},out='';list.forEach(function(k){if(k&&!seen[k]){seen[k]=1;out+='<option value="'+esc(k)+'">';}});
-  document.getElementById('paramlist').innerHTML=out;}
+  var seen={},out='',dd='<option value="">pick a parameter...</option>';
+  list.forEach(function(k){if(k&&!seen[k]){seen[k]=1;out+='<option value="'+esc(k)+'">';dd+='<option value="'+esc(k)+'">'+esc(k)+'</option>';}});
+  document.getElementById('paramlist').innerHTML=out;
+  var pdd=document.getElementById('pdd');if(pdd)pdd.innerHTML=dd;}
 function renderParams(){var f=(document.getElementById('filter').value||'').toLowerCase();
   var t='<tr><th>Parameter</th><th>Value</th></tr>',n=0;
   Object.keys(PARAMS).sort().forEach(function(k){if(f&&k.toLowerCase().indexOf(f)<0)return;n++;
@@ -581,6 +585,12 @@ async function loadFiles(){var d=await (await fetch('/api/tr069/files',{method:'
 async function pushFile(){var f=document.getElementById('pf').value;if(!f){document.getElementById('pfst').textContent='no file selected';return;}
   var d=await post('/api/tr069/download',{file:f,file_type:document.getElementById('ft').value});
   document.getElementById('pfst').innerHTML=d.ok?(' <span class=ok>queued - device will fetch '+esc(f)+'</span>'):' <span class=bad>failed</span>';refresh();}
+async function uploadLocal(){var inp=document.getElementById('fileUp');if(!inp.files.length)return;var f=inp.files[0];
+  var s=document.getElementById('pfst');s.innerHTML=' uploading '+esc(f.name)+'...';
+  try{var r=await fetch('/local/'+encodeURIComponent(f.name),{method:'PUT',body:f});if(!r.ok)throw 0;
+    await loadFiles();document.getElementById('pf').value=f.name;
+    s.innerHTML=' <span class=ok>'+esc(f.name)+' uploaded to the ACS - choose a type and Send</span>';
+  }catch(e){s.innerHTML=' <span class=bad>upload failed</span>';}}
 async function getFromDevice(){var s=document.getElementById('upst');s.innerHTML=' requesting...';
   var d=await post('/api/tr069/upload',{file:document.getElementById('upname').value.trim(),file_type:document.getElementById('upft').value});
   if(d.ok){s.innerHTML=' <span class=ok>queued - device will send <code>'+esc(d.name)+'</code> to this ACS (it must be connected)</span>';refresh();setTimeout(loadRecv,2500);}
@@ -905,7 +915,20 @@ class _Handler(BaseHTTPRequestHandler):
         p = self.path.split("?", 1)[0]
         if p.startswith("/upload/"):
             return self._recv_upload(p[len("/upload/"):])
+        if p.startswith("/local/"):  # a file the user picked from their PC
+            return self._recv_local(p[len("/local/"):])
         self._send(404, b"not found")
+
+    def _recv_local(self, name):
+        safe = os.path.basename(name) or "file.bin"
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        data = self.rfile.read(n) if n else b""
+        try:
+            PUSH_DIR.mkdir(parents=True, exist_ok=True)
+            (PUSH_DIR / safe).write_bytes(data)
+        except OSError as e:  # noqa: BLE001
+            return self._send(500, str(e).encode())
+        self._send(200, b"OK")
 
     def do_POST(self):
         p = self.path.split("?", 1)[0]
@@ -1424,8 +1447,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- cwmp --
     def _acs_url(self):
-        host = self.headers.get("Host") or ("%s:%d" % (HOST_BIND, self.server.server_address[1]))
-        return "http://%s/cwmp" % host
+        # MUST be the PC's LAN IP, not the browser's 127.0.0.1 Host - the device
+        # reaches us over the LAN, and 127.0.0.1 is its own localhost (why it
+        # never Informed). _file_base() returns <lan-ip>:<port>.
+        return "http://%s/cwmp" % self._file_base()
 
     def _handle_cwmp(self):
         n = int(self.headers.get("Content-Length", 0) or 0)
