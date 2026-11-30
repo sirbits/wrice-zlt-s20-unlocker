@@ -452,43 +452,92 @@ _SHELL = r"""<div class="wrap">
 <h1 style="margin:0">Shell <span class="tag" id="host" style="vertical-align:middle">...</span></h1>
 <div class="row"><span class="pill" id="connpill">offline</span><span id="st" class="sub" style="margin:0"></span></div></div>
 <div class="row stoolbar" style="margin-bottom:10px;gap:8px">
-<select id="conn" onchange="connect()" title="Connection to the router; Auto picks the most stable detected"><option value="auto">Auto</option><option value="wifi">WiFi</option><option value="lan">LAN cable</option><option value="usb">USB</option></select>
-<select id="stype" onchange="stypeChange()" title="Shell transport"><option value="adb">ADB (root, no password)</option><option value="telnet">telnet</option><option value="ssh">SSH</option></select>
-<button class="pri" id="recon" onclick="connect()">Reconnect</button>
+<select id="conn" onchange="userConnect()" title="Connection to the router; Auto picks the most stable detected"><option value="auto">Auto</option><option value="wifi">WiFi</option><option value="lan">LAN cable</option><option value="usb">USB</option></select>
+<select id="stype" onchange="stypeChange()" title="Shell transport"><option value="telnet" selected>telnet (root)</option><option value="adb">ADB (root, no password)</option><option value="ssh">SSH</option></select>
+<button class="pri" id="recon" onclick="userConnect()">Reconnect</button>
 <button id="enbtn" onclick="enableShell()" title="Set the persisted daemon flag and reboot (survives future reboots)">Enable telnet (reboot)</button></div>
 <div style="position:relative">
 <div id="term"></div>
 <button onclick="termClear()" title="Clear screen (keeps the session)" style="position:absolute;right:12px;bottom:12px;z-index:3;padding:4px 11px;font-size:12px;opacity:.82">Clear</button>
 </div>
+<div class="hint" style="margin-top:6px">Select text to copy &middot; <span class="kbd">Ctrl+Shift+V</span> or right-click to paste &middot; <span class="kbd">Ctrl+F</span> find &middot; scrollback is kept when you leave and return</div>
 </div>
 <link rel="stylesheet" href="/vendor/xterm.css">
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/xterm-addon-fit.js"></script>
 <script>
-var term=new Terminal({cursorBlink:true,scrollback:5000,
+var BUFKEY='wrice:shellbuf';
+var term=new Terminal({cursorBlink:true,scrollback:10000,
   fontFamily:'"Cascadia Mono","JetBrains Mono","Consolas",monospace',fontSize:13,
-  theme:{background:'#060708',foreground:'#b7c0b9',cursor:'#9aa7a0',selectionBackground:'#263040'}});
+  theme:{background:'#060708',foreground:'#b7c0b9',cursor:'#9aa7a0',selectionBackground:'#2b4f4a'}});
 var fit=new FitAddon.FitAddon();term.loadAddon(fit);
 term.open(document.getElementById('term'));
 function doFit(){try{fit.fit();}catch(e){}}
 doFit();window.addEventListener('resize',doFit);
-var WS=null;
-function setConn(on,txt){var p=document.getElementById('connpill');p.textContent=txt||(on?'connected':'offline');p.style.color=on?'var(--ok)':'var(--muted)';}
+try{var ro=new ResizeObserver(function(){doFit();});ro.observe(document.getElementById('term'));}catch(e){}
+
+// scrollback survives leaving and returning to the view
+var RING='';
+function ringAdd(s){RING+=s;if(RING.length>80000)RING=RING.slice(RING.length-80000);}
+(function(){try{var prev=sessionStorage.getItem(BUFKEY);if(prev){term.write(prev);RING=prev;
+  term.write('\r\n\x1b[2m-- previous session output restored --\x1b[0m\r\n');}}catch(e){}})();
+window.addEventListener('beforeunload',function(){try{sessionStorage.setItem(BUFKEY,RING);}catch(e){}});
+
+var WS=null,retry=0,want=true,dec=(window.TextDecoder?new TextDecoder():null);
+function setConn(state){var p=document.getElementById('connpill');
+  var m={connected:['connected','var(--ok)'],connecting:['connecting...','var(--muted)'],
+    reconnecting:['reconnecting...','var(--warn)'],offline:['offline','var(--muted)']}[state]
+    ||['offline','var(--muted)'];p.textContent=m[0];p.style.color=m[1];}
+function userConnect(){retry=0;want=true;connect();}
 function connect(){
-  if(WS){try{WS.close();}catch(e){}WS=null;}
-  var st=document.getElementById('st');st.textContent=' connecting...';setConn(false,'connecting');
+  want=true;
+  if(WS){try{WS.onclose=null;WS.close();}catch(e){}WS=null;}
+  document.getElementById('st').textContent='';
+  setConn(retry?'reconnecting':'connecting');
   var q='?transport='+encodeURIComponent(document.getElementById('stype').value)+
         '&method='+encodeURIComponent(document.getElementById('conn').value);
   var ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws/shell'+q);
   ws.binaryType='arraybuffer';WS=ws;
-  ws.onopen=function(){setConn(true,'connected');st.textContent='';doFit();term.focus();
-    setTimeout(function(){if(WS===ws&&ws.readyState===1)ws.send('\r');},300);};
-  ws.onmessage=function(e){if(typeof e.data==='string')term.write(e.data);else term.write(new Uint8Array(e.data));};
-  ws.onclose=function(){setConn(false,'offline');if(WS===ws)WS=null;};
-  ws.onerror=function(){st.innerHTML=' <span class=bad>websocket error</span>';};
+  ws.onopen=function(){retry=0;setConn('connected');doFit();term.focus();
+    setTimeout(function(){if(WS===ws&&ws.readyState===1){
+      // colourise ls (dirs/files/executables) for this session, then show a prompt
+      ws.send("alias ls='ls --color=auto' ll='ls -la --color=auto' 2>/dev/null\r");
+    }},300);};
+  ws.onmessage=function(e){if(typeof e.data==='string'){term.write(e.data);ringAdd(e.data);}
+    else{var u=new Uint8Array(e.data);term.write(u);ringAdd(dec?dec.decode(u):'');}};
+  ws.onclose=function(){if(WS!==ws)return;WS=null;if(!want){setConn('offline');return;}
+    retry++;
+    if(retry>8){want=false;setConn('offline');
+      term.write('\r\n\x1b[2m-- stopped reconnecting; press Reconnect to retry --\x1b[0m\r\n');return;}
+    setConn('reconnecting');setTimeout(function(){if(want)connect();},Math.min(1000*retry,6000));};
+  ws.onerror=function(){try{ws.close();}catch(e){}};
 }
 term.onData(function(d){if(WS&&WS.readyState===1)WS.send(d);});
-function termClear(){term.clear();if(WS&&WS.readyState===1)WS.send('\r');term.focus();}
+
+// copy on select; paste via Ctrl/Cmd+Shift+V or right-click; find via Ctrl+F
+term.onSelectionChange(function(){var s=term.getSelection();
+  if(s&&navigator.clipboard)navigator.clipboard.writeText(s).catch(function(){});});
+async function pasteClip(){try{var t=await navigator.clipboard.readText();
+  if(t&&WS&&WS.readyState===1)WS.send(t);}catch(e){}}
+term.attachCustomKeyEventHandler(function(ev){
+  if(ev.type!=='keydown')return true;
+  var mod=ev.ctrlKey||ev.metaKey;
+  if(mod&&ev.shiftKey&&ev.code==='KeyV'){pasteClip();return false;}
+  if(mod&&ev.shiftKey&&ev.code==='KeyC'){var s=term.getSelection();
+    if(s&&navigator.clipboard)navigator.clipboard.writeText(s);return false;}
+  if(mod&&!ev.shiftKey&&ev.code==='KeyF'){ev.preventDefault();openFind();return false;}
+  return true;});
+document.getElementById('term').addEventListener('contextmenu',function(ev){ev.preventDefault();pasteClip();});
+
+function openFind(){var q=prompt('Find in terminal:');if(q)findInBuf(q);}
+function findInBuf(q){var buf=term.buffer.active,ql=q.toLowerCase();
+  for(var i=buf.length-1;i>=0;i--){var ln=buf.getLine(i);
+    if(ln&&ln.translateToString(true).toLowerCase().indexOf(ql)>=0){
+      term.scrollToLine(Math.max(0,i-2));return;}}
+  term.write('\r\n\x1b[2m-- not found: '+q.replace(/[\x00-\x1f<>]/g,'')+' --\x1b[0m\r\n');}
+
+function termClear(){term.clear();RING='';try{sessionStorage.removeItem(BUFKEY);}catch(e){}
+  if(WS&&WS.readyState===1)WS.send('\r');term.focus();}
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
 async function loadMethods(){try{var d=await (await fetch('/api/shell/methods')).json();
   var sel=document.getElementById('conn');
@@ -498,15 +547,21 @@ async function loadMethods(){try{var d=await (await fetch('/api/shell/methods'))
   // reflect the detected link on the status line
   if(d.recommended&&sel.value==='auto')document.getElementById('st').innerHTML=' <span class=mut>link: '+d.recommended+'</span>';
 }catch(e){}}
-loadMethods();connect();
+loadMethods();userConnect();
+// land on the shell: focus the terminal on open and whenever the view returns
+setTimeout(function(){term.focus();},120);
+document.getElementById('term').addEventListener('mousedown',function(){setTimeout(function(){term.focus();},0);});
+document.addEventListener('visibilitychange',function(){if(!document.hidden){
+  if(!WS)userConnect();term.focus();}});
+window.addEventListener('pageshow',function(){term.focus();});
 function stypeChange(){
   var t=document.getElementById('stype').value;
   document.getElementById('enbtn').textContent=(t==='adb'?'Enable ADB (reboot)':t==='ssh'?'Enable SSH (reboot)':'Enable telnet (reboot)');
-  connect();}
+  userConnect();}
 async function enableShell(){var t=document.getElementById('stype').value;
   term.write('\r\n[enable] setting the persisted '+t+' flag and rebooting the router (~2.5 min, it then stays on after boots)...\r\n');
   var d=await post('/api/shell/reboot',{transport:t});
-  if(d.ok){term.write('[enable] '+(d.transport||t)+' is up; connecting...\r\n');connect();}
+  if(d.ok){term.write('[enable] '+(d.transport||t)+' is up; connecting...\r\n');userConnect();}
   else term.write('[enable] failed: '+((d.error||'unknown')+'').replace(/[<>]/g,'')+'\r\n');}
 fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').textContent=d.host);
 </script>"""
