@@ -19,8 +19,10 @@
   *{box-sizing:border-box}
   html,body{margin:0;height:100%;overflow:hidden}
   body{font:12px/1.35 var(--sans); color:var(--ink); -webkit-user-select:none; user-select:none;
-       background:var(--paper); border:1px solid var(--line); border-radius:12px; overflow:hidden}
-  /* The whole panel drags the window (pywebview native). Interactive bits opt out. */
+       background:var(--paper); border:1px solid var(--line); border-radius:12px; overflow:hidden;
+       display:flex}
+  /* left column: the device panel (drags the window, native pywebview) */
+  .main{position:relative; flex:1 1 auto; min-width:0}
   .drag{position:absolute; inset:0}
   .wrap{position:relative; height:100%; display:flex; flex-direction:column; pointer-events:none}
   .hdr{display:flex; align-items:center; gap:8px; padding:9px 12px; border-bottom:1px solid var(--line);
@@ -49,28 +51,52 @@
   .login button{height:28px; padding:0 12px; border:0; border-radius:8px; background:var(--accent);
     color:#fff; font:700 11px var(--sans); cursor:pointer}
   .login button:hover{background:var(--accent2)}
+  /* right column: slim rail of fixed 38px icon buttons */
+  .rail{flex:none; width:38px; display:flex; flex-direction:column; justify-content:space-between; gap:6px;
+        padding:6px 0; border-left:1px solid var(--line); background:var(--bg2)}
+  .btn{flex:none; height:38px; border:1px solid var(--line); border-radius:9px; background:var(--paper); color:var(--muted);
+       display:grid; place-items:center; cursor:pointer; margin:0 4px;
+       transition:background .12s,color .12s,border-color .12s,transform .07s}
+  .btn svg{width:16px;height:16px}
+  .btn:hover{background:var(--accentdim); color:var(--accent2); border-color:var(--accent2)}
+  .btn:active{transform:translateY(1px)}
+  .btn.close:hover{background:#fbe9e5; color:var(--bad); border-color:var(--bad)}
 </style>
 </head>
 <body>
-  <div class="drag pywebview-drag-region"></div>
-  <div class="wrap">
-    <div class="hdr"><span class="logo">w<b>rice</b></span><span class="tag" id="model">ZLT S20</span></div>
-    <div class="body">
-      <div class="row"><span class="k">Device</span><span class="v" id="device">CPE_S20 / RR21S</span></div>
-      <div class="row"><span class="k">Firmware</span><span class="v" id="fw">S20_1.13.6</span></div>
-      <div class="row"><span class="k">Signal</span>
-        <span class="bars" id="bars"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span>
-        <span class="v" id="rsrp" style="font:600 10px/1 var(--mono);color:var(--muted)">-- dBm</span></div>
-      <div class="row"><span class="k">APN</span><span class="v warn" id="apn">mtnwap</span></div>
-      <div class="flag"><span class="dot" id="dot"></span><small id="status">Detecting device&hellip;</small></div>
-      <div class="login" id="login">
-        <input id="pw" type="password" placeholder="admin password" autocomplete="off">
-        <button id="go">Unlock</button>
+  <div class="main">
+    <div class="drag pywebview-drag-region"></div>
+    <div class="wrap">
+      <div class="hdr"><span class="logo">w<b>rice</b></span><span class="tag" id="model">ZLT S20</span></div>
+      <div class="body">
+        <div class="row"><span class="k">Device</span><span class="v" id="device">CPE_S20 / RR21S</span></div>
+        <div class="row"><span class="k">Firmware</span><span class="v" id="fw">S20_1.13.6</span></div>
+        <div class="row"><span class="k">Signal</span>
+          <span class="bars" id="bars"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span>
+          <span class="v" id="rsrp" style="font:600 10px/1 var(--mono);color:var(--muted)">-- dBm</span></div>
+        <div class="row"><span class="k">APN</span><span class="v warn" id="apn">mtnwap</span></div>
+        <div class="flag"><span class="dot" id="dot"></span><small id="status">Detecting device&hellip;</small></div>
+        <div class="login" id="login">
+          <input id="pw" type="password" placeholder="admin password" autocomplete="off">
+          <button id="go">Unlock</button>
+        </div>
       </div>
     </div>
   </div>
+  <div class="rail">
+    <button class="btn close" title="Close" onclick="API('close')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <button class="btn" title="Minimize" onclick="API('minimize')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12h14"/></svg></button>
+    <button class="btn" title="Theme" onclick="toggleTheme()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1111.2 3 7 7 0 0021 12.8z"/></svg></button>
+    <button class="btn" title="Export data" onclick="API('export_data')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14"/></svg></button>
+    <button class="btn" title="Shell" onclick="API('open_shell')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 7l5 5-5 5M13 17h6"/></svg></button>
+    <button class="btn" title="Disclaimer" onclick="API('disclaimer')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg></button>
+  </div>
 <script>
-  function setTheme(t){ document.documentElement.dataset.theme = t; }
+  var dark=false;
+  function setTheme(t){ document.documentElement.dataset.theme=t; dark=(t==="dark"); }
+  function API(name){ var a=window.pywebview&&window.pywebview.api; if(a&&a[name]) a[name](); }
+  function toggleTheme(){ setTheme(dark?"light":"dark");
+    var a=window.pywebview&&window.pywebview.api; if(a&&a.set_theme) a.set_theme(dark?"dark":"light"); }
   function apply(d){
     if(!d) return;
     if(d.model) model.textContent=d.model;
@@ -89,7 +115,7 @@
   async function submitPw(){
     var a=window.pywebview&&window.pywebview.api; if(!a||!a.set_password) return;
     if(!pw.value) return;
-    go.disabled=true; status.textContent="Signing in…";
+    go.disabled=true; status.textContent="Signing in...";
     try{ apply(await a.set_password(pw.value)); pw.value=""; }catch(e){} go.disabled=false;
   }
   addEventListener("click",function(e){ if(e.target&&e.target.id==="go") submitPw(); });

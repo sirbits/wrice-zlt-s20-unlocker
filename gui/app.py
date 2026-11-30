@@ -1,9 +1,9 @@
-"""Desktop GUI for the ZLT S20 toolkit - two detached, linked windows.
+"""Desktop GUI for the ZLT S20 toolkit - one frameless window.
 
-In the MyExe VPN style: separate frameless windows that move together. The main
-display window leads; the control rail docks to its right and follows it live.
-Dragging the main window (anywhere on its panel) moves both. Fixed geometry,
-clay theme. Wired read-only to the zlts20 library.
+MyExe VPN style: a single fixed-size, frameless, clay-themed window. Left column
+is the device display; a slim right rail holds the 38px icon buttons. Dragging
+the panel moves the window (native pywebview drag region). No scrollbars; content
+fits the fixed size. Wired read-only to the zlts20 library.
 
 Run:  python gui/app.py           (needs: pip install pywebview)
 """
@@ -13,8 +13,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import threading
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,12 +26,11 @@ from zlts20 import devices  # noqa: E402
 WEB = Path(__file__).resolve().parent / "web"
 HOST = os.environ.get("ZLT_HOST", "192.168.1.1")
 
-# Whole-app footprint = MyExe VPN's: 386 wide x 311 tall (gap included).
-#   width  386 = main(346) + GAP(2) + rail(38)
-#   height 311 = MyExe VPN's total stack height (W0_H 235 + 6 + 34 + 2 + 34)
-# Rail buttons are a fixed 38px (VPN BTN size), spaced down the 311 column -
-# not stretched to fill it.
-MAIN_W, RAIL_W, GAP, H = 346, 38, 2, 311
+# One window, 468 wide x 311 tall: main(428) + GAP(2) + rail(38). The rail is a
+# slim icon bar of 38px buttons; the main display takes the rest. A single
+# window needs no cross-window dock loop and no SetWindowPos min-width override.
+MAIN_W, RAIL_W, GAP, H = 428, 38, 2, 311
+WIN_W = MAIN_W + GAP + RAIL_W
 CLAY = "#fdfaf7"
 
 
@@ -45,42 +42,17 @@ def _signal_bars(rsrp: str) -> int:
     return max(0, min(5, round((v + 120) / 8)))
 
 
-# -- Win32 helpers for the live dock loop ---------------------------------
-
-def _hwnd(window) -> int:
-    try:
-        return int(window.native.Handle)
-    except Exception:
-        return 0
-
-
-def _get_rect(hwnd: int):
-    import ctypes
-    from ctypes import wintypes
-
-    r = wintypes.RECT()
-    if ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(r)):
-        return r.left, r.top, r.right, r.bottom
-    return None
-
-
-def _is_iconic(hwnd: int) -> bool:
-    import ctypes
-    return bool(ctypes.windll.user32.IsIconic(hwnd))
-
-
 class Api:
-    """Bridge exposed to both windows as window.pywebview.api."""
+    """Bridge exposed to the window as window.pywebview.api."""
 
     def __init__(self) -> None:
-        self.main = None
-        self.rail = None
+        self.win = None
         self.pw = None            # the password known to work this session
         self._tried_default = False
         self.locked = False
 
-    def bind(self, main, rail) -> None:
-        self.main, self.rail = main, rail
+    def bind(self, win) -> None:
+        self.win = win
 
     def set_password(self, pw: str) -> dict:
         """User-entered password (when the default is not it). One attempt."""
@@ -91,30 +63,27 @@ class Api:
     # -- window controls ---------------------------------------------------
 
     def close(self) -> None:
-        for w in (self.rail, self.main):
-            try:
-                w.destroy()
-            except Exception:
-                pass
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
         os._exit(0)
 
     def minimize(self) -> None:
-        for w in (self.main, self.rail):
-            try:
-                w.minimize()
-            except Exception:
-                pass
+        try:
+            self.win.minimize()
+        except Exception:
+            pass
 
     def set_theme(self, name: str) -> None:
-        js = "window.setTheme && window.setTheme(%s)" % json.dumps(name)
-        for w in (self.main, self.rail):
-            try:
-                w.evaluate_js(
-                    "document.documentElement.dataset.theme=%s;%s"
-                    % (json.dumps(name), js)
-                )
-            except Exception:
-                pass
+        try:
+            self.win.evaluate_js(
+                "document.documentElement.dataset.theme=%s;"
+                "window.setTheme&&window.setTheme(%s)"
+                % (json.dumps(name), json.dumps(name))
+            )
+        except Exception:
+            pass
 
     def disclaimer(self) -> None:
         self._alert(
@@ -217,47 +186,12 @@ class Api:
 
     def _alert(self, msg: str) -> None:
         try:
-            self.main.evaluate_js(
+            self.win.evaluate_js(
                 "window.__toast?window.__toast(%s):alert(%s)"
                 % (json.dumps(msg), json.dumps(msg))
             )
         except Exception:
             print(msg)
-
-
-def _dock_loop(api: Api) -> None:
-    """Keep the rail glued to the main window's right edge, live.
-
-    Uses Win32 SetWindowPos (thread-safe from any thread) rather than
-    pywebview's move(), which must run on the UI thread and freezes the
-    window when called from here.
-    """
-    import ctypes
-
-    SWP = 0x1 | 0x4 | 0x10  # NOSIZE | NOZORDER | NOACTIVATE
-    time.sleep(0.6)  # let both windows get their native handles
-    hm, hr = _hwnd(api.main), _hwnd(api.rail)
-    if not hm or not hr:
-        return
-    last = None
-    while True:
-        try:
-            if not _is_iconic(hm):
-                rect = _get_rect(hm)
-                if rect:
-                    left, top, right, _ = rect
-                    want = (right + GAP, top)
-                    if want != last:
-                        ctypes.windll.user32.SetWindowPos(
-                            hr, 0, want[0], want[1], 0, 0, SWP)
-                        last = want
-        except Exception:
-            pass
-        time.sleep(0.05)
-
-
-def _start(api: Api) -> None:
-    threading.Thread(target=_dock_loop, args=(api,), daemon=True).start()
 
 
 def main() -> int:
@@ -267,27 +201,19 @@ def main() -> int:
         sh = ctypes.windll.user32.GetSystemMetrics(1)
     except Exception:
         sw, sh = 1366, 768
-    total_w = MAIN_W + GAP + RAIL_W
-    x = max(0, (sw - total_w) // 2)
+    x = max(0, (sw - WIN_W) // 2)
     y = max(0, (sh - H) // 3)
 
     api = Api()
-    main_w = webview.create_window(
+    win = webview.create_window(
         "wrice ZLT S20", url=str(WEB / "main.html"),
-        width=MAIN_W, height=H, x=x, y=y,
+        width=WIN_W, height=H, x=x, y=y,
         frameless=True, easy_drag=False, on_top=True,
         background_color=CLAY, text_select=False,
-        min_size=(MAIN_W, H), js_api=api,
+        min_size=(WIN_W, H), js_api=api,
     )
-    rail_w = webview.create_window(
-        "", url=str(WEB / "rail.html"),
-        width=RAIL_W, height=H, x=x + MAIN_W + GAP, y=y,
-        frameless=True, easy_drag=False, on_top=True,
-        background_color=CLAY, text_select=False,
-        min_size=(RAIL_W, H), js_api=api,
-    )
-    api.bind(main_w, rail_w)
-    webview.start(_start, api)
+    api.bind(win)
+    webview.start()
     return 0
 
 

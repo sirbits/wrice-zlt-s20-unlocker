@@ -25,10 +25,9 @@ API may not expose it -> GUI shows a login box on failure; user supplies it;
 store working pw for session.
 
 ## GUI (MyExe VPN design language, must-match)
-- Two detached frameless windows that move together (rail docks to main via
-  Win32 SetWindowPos from a bg thread; pywebview move() freezes -> do not use).
-- Whole-app footprint = VPN: 386 wide x 311 tall, gap included.
-  main 346 + GAP 2 + rail 38 = 386. height 311.
+- ONE frameless window, two columns (no detached windows; a lone top-level
+  window is OS-clamped to ~120px min width, so a slim rail must live inside).
+- Footprint 468 wide x 311 tall: main(428) + GAP(2) + rail(38).
 - Columns: left = main display; right = rail of fixed 38px buttons
   (close, minimize, theme, export, shell, disclaimer), spaced down 311.
 - Clay theme #fdfaf7, accent #c15f3c. Frameless, native pywebview-drag-region
