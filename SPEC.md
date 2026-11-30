@@ -27,7 +27,7 @@ store working pw for session.
 ## GUI (MyExe VPN design language, must-match)
 - ONE frameless window, two columns (no detached windows; a lone top-level
   window is OS-clamped to ~120px min width, so a slim rail must live inside).
-- Footprint 468 wide x 311 tall: main(428) + GAP(2) + rail(38).
+- Footprint = VPN's: 386 wide x 311 tall. main(346) + GAP(2) + rail(38).
 - Columns: left = main display; right = rail of fixed 38px buttons
   (close, minimize, theme, export, shell, disclaimer), spaced down 311.
 - Clay theme #fdfaf7, accent #c15f3c. Frameless, native pywebview-drag-region

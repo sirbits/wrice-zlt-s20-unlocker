@@ -26,10 +26,11 @@ from zlts20 import devices  # noqa: E402
 WEB = Path(__file__).resolve().parent / "web"
 HOST = os.environ.get("ZLT_HOST", "192.168.1.1")
 
-# One window, 468 wide x 311 tall: main(428) + GAP(2) + rail(38). The rail is a
-# slim icon bar of 38px buttons; the main display takes the rest. A single
-# window needs no cross-window dock loop and no SetWindowPos min-width override.
-MAIN_W, RAIL_W, GAP, H = 428, 38, 2, 311
+# One window at MyExe VPN's footprint: 386 wide x 311 tall (STACK_W 386, stack
+# height 235+6+34+2+34). Columns: main(346) + GAP(2) + rail(38). The rail is a
+# slim icon bar of 38px buttons. A single window needs no cross-window dock loop
+# and no SetWindowPos min-width override.
+MAIN_W, RAIL_W, GAP, H = 346, 38, 2, 311
 WIN_W = MAIN_W + GAP + RAIL_W
 CLAY = "#fdfaf7"
 
