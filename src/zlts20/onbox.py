@@ -53,13 +53,18 @@ def _cap(sh, cmd: str, settle: float = 0.6) -> str:
     Telnet echoes the typed line and appends a shell prompt; wrapping the real
     command between unique markers lets us slice out exactly its stdout/stderr.
     """
-    beg, end = "__ZB_%d__" % (time.time() * 1000), "__ZE__"
+    beg, end = "__ZB_%d__" % int(time.time() * 1000), "__ZE__"
     raw = sh.exec("echo %s; %s; echo %s" % (beg, cmd, end), settle=settle)
-    if beg in raw and end in raw:
-        raw = raw.split(beg, 1)[1].rsplit(end, 1)[0]
-    # Drop any line that is just the echoed marker command.
-    lines = [l for l in raw.splitlines() if beg not in l and "echo %s" % end not in l]
-    return "\n".join(lines).strip("\r\n")
+    # Typed line is echoed (beg once), then the real `echo beg` prints beg
+    # again. Slice after the LAST beg (real output), then cut at the first
+    # end after it. The first beg would keep the echoed command tail (bug).
+    i = raw.rfind(beg)
+    if i != -1:
+        raw = raw[i + len(beg):]
+    j = raw.find(end)
+    if j != -1:
+        raw = raw[:j]
+    return raw.strip()
 
 
 def nv_get(sh, name: str) -> str:

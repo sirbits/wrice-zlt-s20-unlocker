@@ -123,3 +123,30 @@ class Writes:
     def login_lock(self, lock_code: str) -> Dict:
         """goformId=loginLock(lockCode)."""
         return self.c.post("loginLock", lockCode=lock_code)
+
+    # -- TR-069 (HIDDEN goforms: handled by goahead, absent from service.js) --
+
+    def set_tr069_config(self, acs_url: str, *, username: str = "",
+                         password: str = "", auth: str = "0",
+                         enable: bool = True) -> Dict:
+        """goformId=setTR069Config - the HIDDEN ACS setter (verified live).
+
+        The stock UI exposes no tr069 write goform, but goahead handles this one
+        and it passes the goform whitelist, so the ACS URL CAN be set over the
+        plain web API with no shell/injection/config.bin. Sets tr069_ServerURL
+        (+ server creds + ACS auth) and enables TR-069. Apply with a reboot or a
+        netcwmpd restart (onbox.restart_cwmp). Fields: acsUrl / acsUsername /
+        acsPassword / acsAuth / tr069Enable.
+        """
+        return self.c.post("setTR069Config", acsUrl=acs_url, acsUsername=username,
+                           acsPassword=password, acsAuth=auth,
+                           tr069Enable="1" if enable else "0")
+
+    def restart_tr069(self) -> Dict:
+        """goformId=restartTr069 - restart the CWMP client over the web API.
+
+        Observed to return result=failure on this build (may be blacklisted or
+        need the CPE in a particular state); prefer onbox.restart_cwmp over the
+        shell, or a reboot, to apply a changed ACS URL.
+        """
+        return self.c.post("restartTr069")
