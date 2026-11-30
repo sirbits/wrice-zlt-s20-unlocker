@@ -96,6 +96,12 @@ class Api:
             "in this build. It will be added behind an explicit guard."
         )
 
+    def tr069(self) -> None:
+        self._alert(
+            "TR-069 / ACS management is not enabled in this build. It will read "
+            "the device's CWMP/ACS config and let you point it at your own ACS."
+        )
+
     # -- data --------------------------------------------------------------
 
     def snapshot(self, full: bool = False) -> dict:
@@ -140,6 +146,40 @@ class Api:
             print(msg)
 
 
+def _round_corners(window) -> None:
+    """Round the frameless window's own corners to match the inner panel.
+
+    Uses DWM's window corner preference (Win11), the same attribute MyExe VPN
+    uses to square its corners - here set to ROUND. Reading the Form HWND is
+    thread-safe; this never touches WebView2 COM, so it is safe off-thread.
+    """
+    if sys.platform != "win32":
+        return
+    import ctypes
+    import time
+
+    DWMWA_WINDOW_CORNER_PREFERENCE = 33
+    DWMWCP_ROUND = 2
+    try:
+        dwm = ctypes.WinDLL("dwmapi")
+    except Exception:
+        return
+    pref = ctypes.c_int(DWMWCP_ROUND)
+    for _ in range(60):
+        try:
+            hwnd = int(window.native.Handle)
+        except Exception:
+            hwnd = 0
+        if hwnd:
+            try:
+                dwm.DwmSetWindowAttribute(
+                    hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(pref), 4)
+            except Exception:
+                pass
+            return
+        time.sleep(0.1)
+
+
 def main() -> int:
     api = Api()
     window = webview.create_window(
@@ -152,7 +192,7 @@ def main() -> int:
         js_api=api,
     )
     api.bind(window)
-    webview.start()
+    webview.start(_round_corners, window)
     return 0
 
 
