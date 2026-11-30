@@ -277,19 +277,48 @@ def _round_corners(window) -> None:
     try:
         dwm = ctypes.WinDLL("dwmapi")
     except Exception:
-        return
+        dwm = None
+
+    class RECT(ctypes.Structure):
+        _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                    ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
     pref = ctypes.c_int(DWMWCP_ROUND)
+
+    def apply(hwnd):
+        # 1) DWM corner preference (works on normal windows).
+        if dwm is not None:
+            try:
+                dwm.DwmSetWindowAttribute(
+                    hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(pref), 4)
+            except Exception:
+                pass
+        # 2) Hard region clip - rounds even a transparent/layered window, which
+        # DWM ignores. Sized from the real window rect so it is DPI-correct.
+        try:
+            r = RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(r))
+            w, h = r.right - r.left, r.bottom - r.top
+            if w > 0 and h > 0:
+                rad = max(8, round(13 * w / max(1, WIN_W)))  # 13 CSS px, scaled
+                rgn = gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, rad * 2, rad * 2)
+                user32.SetWindowRgn(hwnd, rgn, True)
+        except Exception:
+            pass
+
     for _ in range(60):
         try:
             hwnd = int(window.native.Handle)
         except Exception:
             hwnd = 0
         if hwnd:
-            try:
-                dwm.DwmSetWindowAttribute(
-                    hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(pref), 4)
-            except Exception:
-                pass
+            # re-apply a few times: the region must be set AFTER WebView2 lays
+            # out, or it gets reset to a square.
+            for _ in range(8):
+                apply(hwnd)
+                time.sleep(0.25)
             return
         time.sleep(0.1)
 
