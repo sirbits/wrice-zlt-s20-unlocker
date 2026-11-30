@@ -1859,6 +1859,64 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 pass
 
+    def _wait_cmd(self, sh, cmd, timeout=60.0, marker="__WRDONE__"):
+        """Run a device command and block until it finishes (marker echoed).
+
+        The stock busybox lacks base64, so transfers go over TFTP from a temp
+        file; the temp must be fully written before TFTP reads it, and exec()
+        returns on idle, not on completion - hence the explicit marker wait.
+        """
+        if not (hasattr(sh, "_write") and hasattr(sh, "_read")):
+            return sh.exec(cmd, settle=min(timeout, 6.0))
+        sh._write("%s; echo %s\n" % (cmd, marker))
+        end = time.time() + timeout
+        buf = ""
+        while time.time() < end:
+            buf += sh._read(1.0)
+            if marker in buf:
+                break
+        return buf
+
+    def _pull(self, sh, remote, local_path, *, is_dir=False):
+        """Pull a device path to local_path over TFTP. Binary-safe, no base64.
+
+        Files stream directly; /dev/* block nodes are dd'd to a temp first;
+        directories are tar+gzip'd. Works on any S20-family busybox with tftp.
+        """
+        from zlts20 import tftp as _tftp
+        import posixpath
+        lan = self._lan_ip()
+        if not lan or lan.startswith("127."):
+            return {"ok": False, "error": "no LAN route to the device (connect over WiFi/LAN, not USB) for file transfer"}
+        src, cleanup = remote, ""
+        if is_dir:
+            parent = posixpath.dirname(remote.rstrip("/")) or "/"
+            base = posixpath.basename(remote.rstrip("/")) or "."
+            src = "/tmp/_wr_pull.tgz"
+            self._wait_cmd(sh, "tar czf %s -C '%s' '%s' 2>/dev/null" % (src, parent, base))
+            cleanup = src
+        elif remote.startswith("/dev/"):
+            src = "/tmp/_wr_pull.bin"
+            self._wait_cmd(sh, "dd if='%s' of=%s bs=65536 2>/dev/null" % (remote, src))
+            cleanup = src
+        rx = _tftp.TftpReceiver(bind_ip=lan, port=0, timeout=40).start()
+        try:
+            name = os.path.basename(local_path)
+            out = sh.exec(_tftp.put_command(src, name, lan, rx.port), settle=1.5)
+            if not rx.wait(40) or rx.error:
+                return {"ok": False, "error": rx.error or "transfer timed out",
+                        "dev_out": (out or "").strip()[-160:]}
+            with open(local_path, "wb") as f:
+                f.write(rx.data)
+            return {"ok": True, "bytes": len(rx.data), "path": local_path}
+        finally:
+            rx.close()
+            if cleanup:
+                try:
+                    sh.exec("rm -f %s 2>/dev/null" % cleanup, settle=0.3)
+                except Exception:  # noqa: BLE001
+                    pass
+
     def _fw_list(self):
         st = self.state
         with st.lock:
@@ -1880,11 +1938,18 @@ class _Handler(BaseHTTPRequestHandler):
                 from zlts20 import firmware as fw
                 out_dir = os.path.join(os.path.expanduser("~"), "Desktop", "zlts20-firmware")
                 os.makedirs(out_dir, exist_ok=True)
-                if dev:
-                    name = dev.split("/")[-1]
-                    r = fw.dump_partition(st.shell, dev, os.path.join(out_dir, name + ".bin"))
-                    return {"ok": True, "result": [dict(r, dev=dev)]}
-                return {"ok": True, "result": fw.dump_all(st.shell, out_dir)}
+                parts = fw.read_mtd(st.shell)
+                targets = [p for p in parts if p["dev"] == dev] if dev else parts
+                if dev and not targets:
+                    targets = [{"dev": dev, "name": dev.split("/")[-1]}]
+                results = []
+                for p in targets:
+                    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", p.get("name", "")) or p["dev"].split("/")[-1]
+                    out = os.path.join(out_dir, "%s_%s.bin" % (p["dev"].split("/")[-1], safe))
+                    r = self._pull(st.shell, p["dev"], out)
+                    r.update({"dev": p["dev"], "name": p.get("name", "")})
+                    results.append(r)
+                return {"ok": any(r.get("ok") for r in results), "dir": out_dir, "result": results}
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": str(e)}
 
