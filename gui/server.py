@@ -585,12 +585,14 @@ class _Handler(BaseHTTPRequestHandler):
         if not key:
             return self._send(400, b"expected websocket")
         acc = base64.b64encode(hashlib.sha1((key + _WS_GUID).encode()).digest()).decode()
-        self.send_response(101)
-        self.send_header("Upgrade", "websocket")
-        self.send_header("Connection", "Upgrade")
-        self.send_header("Sec-WebSocket-Accept", acc)
-        self.end_headers()
+        # A WebSocket upgrade REQUIRES HTTP/1.1; BaseHTTPRequestHandler defaults
+        # to HTTP/1.0, and browsers reject a 101 on 1.0 ("websocket error").
+        # Write the switch line raw as 1.1 so the handshake is accepted.
         try:
+            self.wfile.write(
+                b"HTTP/1.1 101 Switching Protocols\r\n"
+                b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                + ("Sec-WebSocket-Accept: %s\r\n\r\n" % acc).encode())
             self.wfile.flush()
         except OSError:
             return
@@ -633,12 +635,14 @@ class _Handler(BaseHTTPRequestHandler):
         if not key:
             return self._send(400, b"expected websocket")
         acc = base64.b64encode(hashlib.sha1((key + _WS_GUID).encode()).digest()).decode()
-        self.send_response(101)
-        self.send_header("Upgrade", "websocket")
-        self.send_header("Connection", "Upgrade")
-        self.send_header("Sec-WebSocket-Accept", acc)
-        self.end_headers()
+        # A WebSocket upgrade REQUIRES HTTP/1.1; BaseHTTPRequestHandler defaults
+        # to HTTP/1.0, and browsers reject a 101 on 1.0 ("websocket error").
+        # Write the switch line raw as 1.1 so the handshake is accepted.
         try:
+            self.wfile.write(
+                b"HTTP/1.1 101 Switching Protocols\r\n"
+                b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                + ("Sec-WebSocket-Accept: %s\r\n\r\n" % acc).encode())
             self.wfile.flush()
         except OSError:
             return
