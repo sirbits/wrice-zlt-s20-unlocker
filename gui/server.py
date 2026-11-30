@@ -83,7 +83,7 @@ def _page(title: str, body: str) -> bytes:
             '<a href="/shell"%s>Shell</a>'
             '<a href="/firmware"%s>Firmware</a><a href="/tr069"%s>TR-069</a></nav>'
             '<div class="side-foot">local console</div></aside>'
-            % (on("device" in tl), on("unlock" in tl), on("shell" in tl),
+            % (on("device controls" in tl), on("unlock" in tl), on("shell" in tl),
                on("firmware" in tl), on("069" in title or "ACS" in title)))
     html = ('<!doctype html><html><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -458,7 +458,7 @@ _SHELL = r"""<div class="wrap">
 <button id="enbtn" onclick="enableShell()" title="Set the persisted daemon flag and reboot (survives future reboots)">Enable telnet (reboot)</button></div>
 <div style="position:relative">
 <div id="term"></div>
-<button onclick="term.reset()" title="Clear" style="position:absolute;right:12px;bottom:12px;z-index:3;padding:4px 11px;font-size:12px;opacity:.82">Clear</button>
+<button onclick="termClear()" title="Clear screen (keeps the session)" style="position:absolute;right:12px;bottom:12px;z-index:3;padding:4px 11px;font-size:12px;opacity:.82">Clear</button>
 </div>
 </div>
 <link rel="stylesheet" href="/vendor/xterm.css">
@@ -481,12 +481,14 @@ function connect(){
         '&method='+encodeURIComponent(document.getElementById('conn').value);
   var ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws/shell'+q);
   ws.binaryType='arraybuffer';WS=ws;
-  ws.onopen=function(){setConn(true,'connected');st.textContent='';doFit();term.focus();};
+  ws.onopen=function(){setConn(true,'connected');st.textContent='';doFit();term.focus();
+    setTimeout(function(){if(WS===ws&&ws.readyState===1)ws.send('\r');},300);};
   ws.onmessage=function(e){if(typeof e.data==='string')term.write(e.data);else term.write(new Uint8Array(e.data));};
   ws.onclose=function(){setConn(false,'offline');if(WS===ws)WS=null;};
   ws.onerror=function(){st.innerHTML=' <span class=bad>websocket error</span>';};
 }
 term.onData(function(d){if(WS&&WS.readyState===1)WS.send(d);});
+function termClear(){term.clear();if(WS&&WS.readyState===1)WS.send('\r');term.focus();}
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
 async function loadMethods(){try{var d=await (await fetch('/api/shell/methods')).json();
   var sel=document.getElementById('conn');
