@@ -399,7 +399,7 @@ _SHELL = r"""<div class="wrap">
 <div class="row"><span class="pill" id="connpill">offline</span><span id="st" class="sub" style="margin:0"></span></div></div>
 <div class="row stoolbar" style="margin-bottom:10px;gap:8px">
 <select id="conn" onchange="connect()" title="Connection to the router; Auto picks the most stable detected"><option value="auto">Auto</option><option value="wifi">WiFi</option><option value="lan">LAN cable</option><option value="usb">USB</option></select>
-<select id="stype" onchange="stypeChange()" title="Shell transport"><option value="telnet">telnet</option><option value="ssh">SSH</option></select>
+<select id="stype" onchange="stypeChange()" title="Shell transport"><option value="adb">ADB (root, no password)</option><option value="telnet">telnet</option><option value="ssh">SSH</option></select>
 <button class="pri" id="recon" onclick="connect()">Reconnect</button>
 <button id="enbtn" onclick="enableShell()" title="Set the persisted daemon flag and reboot (survives future reboots)">Enable telnet (reboot)</button></div>
 <div style="position:relative">
@@ -445,7 +445,7 @@ async function loadMethods(){try{var d=await (await fetch('/api/shell/methods'))
 loadMethods();connect();
 function stypeChange(){
   var t=document.getElementById('stype').value;
-  document.getElementById('enbtn').textContent=(t==='ssh'?'Enable SSH (reboot)':'Enable telnet (reboot)');
+  document.getElementById('enbtn').textContent=(t==='adb'?'Enable ADB (reboot)':t==='ssh'?'Enable SSH (reboot)':'Enable telnet (reboot)');
   connect();}
 async function enableShell(){var t=document.getElementById('stype').value;
   term.write('\r\n[enable] setting the persisted '+t+' flag and rebooting the router (~2.5 min, it then stays on after boots)...\r\n');
@@ -467,7 +467,11 @@ _FIRMWARE = r"""<div class="wrap">
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
 function setFwConn(on){var p=document.getElementById('fwconn');p.textContent=on?'root shell: ready':'root shell: not connected';p.style.color=on?'var(--ok)':'var(--muted)';
   document.getElementById('btnDumpAll').disabled=!on;}
-async function ensureLineShell(){var d=await post('/api/shell/open',{transport:'telnet'});setFwConn(d.ok);return d.ok;}
+async function ensureLineShell(){
+  // Prefer ADB (root, no password); fall back to telnet (may hit TZ login).
+  var d=await post('/api/shell/open',{transport:'adb'});
+  if(!d.ok)d=await post('/api/shell/open',{transport:'telnet'});
+  setFwConn(d.ok);return d.ok;}
 async function fwList(){var s=document.getElementById('fwst');s.textContent=' opening root shell...';
   if(!await ensureLineShell()){s.innerHTML=' <span class=bad>could not open a root shell - connect it on the Shell page first (it may need a login)</span>';return;}
   s.textContent=' reading /proc/mtd...';var d=await post('/api/fw/list',{});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}
@@ -836,6 +840,8 @@ class _Handler(BaseHTTPRequestHandler):
         host = self.state.device_host
         if transport == "ssh":
             return self._ws_ssh(wsock, send_lock, wsend, host)
+        if transport == "adb":
+            return self._ws_adb(wsock, send_lock, wsend, host)
         # If telnet is already listening, connect straight away; otherwise the
         # enable goform needs an AUTHENTICATED client, so use logged_client().
         res = {}
@@ -919,6 +925,102 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 dev.close()
             except OSError:
+                pass
+
+    def _ws_adb(self, wsock, send_lock, wsend, host):
+        """Bridge xterm to the device's adbd (5555) - passwordless root shell.
+
+        A single reader thread owns the ADB socket (incoming WRTE -> ws, ack with
+        OKAY); the ws handler only sends WRTE frames, so the two directions never
+        both read the socket.
+        """
+        try:
+            from zlts20 import adb
+        except Exception as e:  # noqa: BLE001
+            wsend("\r\n[adb] module unavailable: %s\r\n" % e)
+            return
+        port = shmod.first_open(host, shmod.ADB_PORTS)
+        if not port:
+            try:
+                res = shmod.enable_adb(self.state.logged_client(), host)
+                port = res.get("adb_port") or shmod.first_open(host, shmod.ADB_PORTS)
+            except Exception as e:  # noqa: BLE001
+                wsend("\r\n[adb] enable failed (sign in on the app?): %s\r\n" % e)
+                return
+            if not port:
+                wsend("\r\n[adb] adbd not listening - flag set; reboot the device "
+                      "once (Enable ADB) and it will come up.\r\n")
+                return
+        try:
+            conn, stream = adb.open_interactive(host, port=port)
+        except Exception as e:  # noqa: BLE001
+            wsend("\r\n[adb] connect %s:%d failed: %s\r\n" % (host, port, e))
+            wsend("[adb] if adbd on this unit enforces auth it cannot be approved "
+                  "headless; telnet (4719) is the other path.\r\n")
+            return
+        wsend("\r\n[adb] connected %s:%d (root shell, no password)\r\n" % (host, port))
+        stop = threading.Event()
+
+        def pump():
+            try:
+                conn.sock.settimeout(1.0)
+                while not stop.is_set():
+                    try:
+                        cmd, a0, a1, data = conn._recv()
+                    except socket.timeout:
+                        continue
+                    except Exception:  # noqa: BLE001
+                        break
+                    if cmd == adb._WRTE:
+                        try:
+                            conn._send(adb._OKAY, stream.local_id, stream.remote_id)
+                        except OSError:
+                            break
+                        if data:
+                            wsend(data)
+                    elif cmd == adb._CLSE:
+                        break
+            finally:
+                stop.set()
+                wsend("\r\n[adb] session closed\r\n")
+                with send_lock:
+                    try:
+                        _ws_send(wsock, b"", op=0x8)
+                    except OSError:
+                        pass
+
+        reader = threading.Thread(target=pump, daemon=True)
+        reader.start()
+
+        wsock.settimeout(1.0)
+        buf = bytearray()
+        try:
+            while not stop.is_set():
+                frame = _ws_recv_frame(wsock, buf)
+                if frame is None:
+                    continue
+                op, payload = frame
+                if op == 0x8:
+                    break
+                if op == 0x9:
+                    with send_lock:
+                        try:
+                            _ws_send(wsock, payload, op=0xA)
+                        except OSError:
+                            break
+                    continue
+                if op in (0x0, 0x1, 0x2) and payload:
+                    try:
+                        conn._send(adb._WRTE, stream.local_id, stream.remote_id, payload)
+                    except OSError:
+                        break
+        except OSError:
+            pass
+        finally:
+            stop.set()
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
                 pass
 
     def _ws_ssh(self, wsock, send_lock, wsend, host):
@@ -1500,6 +1602,15 @@ class _Handler(BaseHTTPRequestHandler):
             self._shell_close_locked()
             try:
                 c = st.client()
+                if transport == "adb":
+                    res = shmod.enable_adb(c, st.device_host)
+                    if not res["adb_open"]:
+                        return {"ok": False, "needs_reboot": res.get("needs_reboot"),
+                                "error": res.get("error") or "adbd enabled but port 5555 not listening"}
+                    sh = shmod.open_shell(st.device_host, "adb")
+                    banner = sh.exec("uname -a; id")
+                    st.shell, st.shell_transport = sh, "adb"
+                    return {"ok": True, "transport": "adb", "banner": banner}
                 res = shmod.enable_shell(c, st.device_host, ssh=(transport == "ssh"))
                 if not res["flagged"]:
                     return {"ok": False, "error": res["error"]}
@@ -1523,6 +1634,27 @@ class _Handler(BaseHTTPRequestHandler):
             self._shell_close_locked()
             try:
                 c = st.client()
+                if transport == "adb":
+                    shmod.set_secure(c, adb=True)
+                    try:
+                        shmod.reboot(c)
+                    except Exception:  # noqa: BLE001 - reboot drops the HTTP conn
+                        pass
+                    import time as _t
+                    _t.sleep(25)
+                    port = None
+                    end = _t.time() + 150
+                    while _t.time() < end:
+                        port = shmod.first_open(st.device_host, shmod.ADB_PORTS)
+                        if port:
+                            break
+                        _t.sleep(4)
+                    if not port:
+                        return {"ok": False, "error": "adbd still not listening after reboot"}
+                    sh = shmod.open_shell(st.device_host, "adb")
+                    banner = sh.exec("uname -a; id")
+                    st.shell, st.shell_transport = sh, "adb"
+                    return {"ok": True, "transport": "adb", "banner": banner}
                 res = shmod.reboot_apply(c, st.device_host, want_ssh=(transport == "ssh"))
                 if not res["transport"]:
                     return {"ok": False, "error": res["error"]}

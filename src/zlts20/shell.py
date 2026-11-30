@@ -39,6 +39,7 @@ TELNET_PORT = 23          # bundled busybox telnetd (preferred)
 STOCK_TELNET_PORT = 4719  # vendor telnetd
 SSH_PORT = 8357           # dropbear
 ADB_PORT = 5555
+ADB_PORTS = (5555,)       # adbd: passwordless root (no TZ login, no old-dropbear kex)
 
 
 # -- device daemon switches (the service.js path) --------------------------
@@ -145,6 +146,34 @@ def enable_shell(
     elif out["telnet_open"]:
         out["transport"] = "telnet"
     else:
+        out["needs_reboot"] = True
+    return out
+
+
+def enable_adb(client: ZltClient, host: str, *, wait: float = 8.0) -> Dict:
+    """Flag adbEnable=y, then wait for port 5555.
+
+    adbd is the passwordless-root keystone: unlike telnetd (TZ login) and the old
+    dropbear, adbd on these headless units runs as root with auth effectively off.
+    Like the other daemons the flag may only take effect on reboot, so a caller
+    that gets needs_reboot should offer REBOOT_DEVICE.
+    """
+    out = {"flagged": False, "adb_open": False, "adb_port": None,
+           "needs_reboot": False, "transport": None, "error": ""}
+    try:
+        set_secure(client, adb=True)
+        out["flagged"] = True
+    except Exception as e:  # noqa: BLE001
+        out["error"] = f"enable failed: {e}"
+        return out
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        p = first_open(host, ADB_PORTS)
+        if p:
+            out["adb_open"], out["adb_port"], out["transport"] = True, p, "adb"
+            break
+        time.sleep(1.0)
+    if not out["adb_open"]:
         out["needs_reboot"] = True
     return out
 
@@ -338,6 +367,10 @@ def open_shell(host: str, transport: str = "telnet", *, password: str = "",
 
     SSH needs paramiko (optional). Telnet needs nothing. Raises on failure.
     """
+    if transport == "adb":
+        from . import adb  # local, dependency-free
+        port = first_open(host, ADB_PORTS) or ADB_PORT
+        return adb.AdbShell(host, port=port)
     if transport == "ssh":
         import paramiko  # optional dependency
         port = first_open(host, SSH_PORTS) or SSH_PORT
