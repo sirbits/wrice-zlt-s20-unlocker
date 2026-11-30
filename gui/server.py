@@ -80,11 +80,11 @@ def _page(title: str, body: str) -> bytes:
         return ' class="on"' if k else ''
     side = ('<aside class="side"><div class="side-brand">wrice<span>ZLT S20</span></div>'
             '<nav><a href="/device"%s>Device</a><a href="/unlock"%s>Unlock</a>'
-            '<a href="/shell"%s>Shell</a>'
+            '<a href="/shell"%s>Shell</a><a href="/fs"%s>Files</a>'
             '<a href="/firmware"%s>Firmware</a><a href="/tr069"%s>TR-069</a></nav>'
             '<div class="side-foot">local console</div></aside>'
             % (on("device controls" in tl), on("unlock" in tl), on("shell" in tl),
-               on("firmware" in tl), on("069" in title or "ACS" in title)))
+               on("files" in tl), on("firmware" in tl), on("069" in title or "ACS" in title)))
     html = ('<!doctype html><html><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>%s</title>%s</head><body>%s<main class="main">%s</main>%s</body></html>'
@@ -445,6 +445,63 @@ async function doUnlock(){
   render(d.after||{});
 }
 loadStatus();
+</script>"""
+
+_FILES = r"""<div class="wrap">
+<h1>Files</h1>
+<div class="sub" style="margin:-4px 0 14px">Browse the device filesystem over a root shell. Click a folder to open it; click a file (or a folder's Download) to pull it to your Desktop over TFTP - no base64 needed on the device.</div>
+<div class="card">
+<div class="row" style="gap:8px;align-items:center;margin-bottom:10px">
+<button id="up" onclick="up()" title="Parent folder">Up</button>
+<input id="path" value="/" onkeydown="if(event.key==='Enter')go()" style="flex:1;font-family:var(--mono)">
+<button class="pri" onclick="go()">Go</button>
+</div>
+<div id="fst" class="sub" style="margin:0 0 8px">loading...</div>
+<div class="scroll" style="max-height:62vh"><table id="tbl" data-keep style="width:100%;border-collapse:collapse"><tbody></tbody></table></div>
+</div>
+</div>
+<script>
+async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
+var CUR='/';
+function esc(s){return (s+'').replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function parent(p){p=(p||'/').replace(/\/+$/,'');var i=p.lastIndexOf('/');return i<=0?'/':p.slice(0,i);}
+function fmtSize(s){var n=parseInt(s,10);if(isNaN(n))return '';if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' K';return (n/1048576).toFixed(1)+' M';}
+async function load(path){
+  CUR=path||'/';document.getElementById('path').value=CUR;
+  var st=document.getElementById('fst');st.textContent='loading '+CUR+' ...';
+  var d=await post('/api/fs/list',{path:CUR});
+  var tb=document.querySelector('#tbl tbody');tb.innerHTML='';
+  if(!d.ok){st.innerHTML='<span class=bad>'+esc(d.error||'cannot list')+'</span>';return;}
+  var ents=(d.entries||[]).slice().sort(function(a,b){if(!!b.dir-!!a.dir)return b.dir-a.dir;return a.name<b.name?-1:1;});
+  st.textContent=ents.length+' items in '+CUR;
+  ents.forEach(function(e){
+    if(e.name==='.')return;
+    var isUp=(e.name==='..');
+    var exec=/x/.test((e.mode||'').slice(1,10));
+    var col=e.dir?'#6fb3ff':(exec?'#86d98f':'var(--ink)');
+    var icon=e.dir?'▸ ':(exec?'∙ ':'  ');
+    var tr=document.createElement('tr');tr.style.borderBottom='1px solid var(--line)';
+    var name='<span style="color:'+col+';cursor:pointer;font-family:var(--mono);font-weight:'+(e.dir?600:400)+'">'+icon+esc(e.name)+'</span>';
+    var dl=isUp?'':'<button style="padding:2px 9px;font-size:11px" data-p="'+esc(e.full)+'" data-d="'+(e.dir?1:0)+'">Download</button>';
+    tr.innerHTML='<td style="padding:4px 8px">'+name+'</td>'
+      +'<td style="padding:4px 8px;color:var(--muted);font-size:12px;text-align:right;white-space:nowrap">'+(e.dir?'':fmtSize(e.size))+'</td>'
+      +'<td style="padding:4px 8px;text-align:right">'+dl+'</td>';
+    tr.querySelector('span').onclick=function(){
+      if(e.dir)load(isUp?parent(CUR):e.full);else pull(e.full,0);};
+    var b=tr.querySelector('button');
+    if(b)b.onclick=function(){pull(b.getAttribute('data-p'),b.getAttribute('data-d')==='1');};
+    tb.appendChild(tr);
+  });
+}
+function up(){load(parent(CUR));}
+function go(){load(document.getElementById('path').value||'/');}
+async function pull(path,dir){
+  var st=document.getElementById('fst');st.innerHTML='downloading '+esc(path)+' ...';
+  var d=await post('/api/fs/pull',{path:path,dir:dir?1:0});
+  if(d.ok)st.innerHTML='<span class=ok>saved '+fmtSize(d.bytes)+' &rarr; '+esc(d.path)+'</span>';
+  else st.innerHTML='<span class=bad>'+esc(d.error||'download failed')+'</span>';
+}
+load('/');
 </script>"""
 
 _SHELL = r"""<div class="wrap">
@@ -847,6 +904,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, _page("Carrier unlock", _UNLOCK))
         elif p == "/shell":
             self._send(200, _page("Device shell", _SHELL))
+        elif p == "/fs":
+            self._send(200, _page("Files", _FILES))
         elif p == "/firmware":
             self._send(200, _page("Firmware", _FIRMWARE))
         elif p == "/tr069":
@@ -1301,6 +1360,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._dev_write("antenna", b))
         elif p == "/api/dev/loginlock":
             self._json(self._dev_write("loginlock", b))
+        elif p == "/api/fs/list":
+            self._json(self._fs_list(b))
+        elif p == "/api/fs/pull":
+            self._json(self._fs_pull(b))
         elif p == "/api/unlock/status":
             self._json(self._unlock_op(False))
         elif p == "/api/unlock/do":
@@ -1826,6 +1889,56 @@ class _Handler(BaseHTTPRequestHandler):
                 return {"ok": True, "out": sh.exec(data)}
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": str(e)}
+
+    def _open_root_telnet(self):
+        """Open a short-lived telnet root shell (admin/admin) for a one-off op."""
+        host = self.state.device_host
+        pw = self.state.password if self.state.password is not None else "admin"
+        port = shmod.first_open(host, shmod.TELNET_PORTS)
+        if not port:
+            raise RuntimeError("telnet shell not reachable - open the Shell page and connect/enable it first")
+        sh = shmod.open_shell(host, "telnet", username="admin", password=pw)
+        sh.exec("", settle=0.3)
+        return sh
+
+    def _fs_list(self, b):
+        from zlts20 import onbox
+        sh = None
+        try:
+            sh = self._open_root_telnet()
+            return {"ok": True, **onbox.list_dir(sh, b.get("path", "/") or "/")}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+        finally:
+            try:
+                if sh:
+                    sh.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _fs_pull(self, b):
+        import posixpath
+        path = (b.get("path", "") or "").strip()
+        is_dir = bool(b.get("dir"))
+        if not path or not path.startswith("/"):
+            return {"ok": False, "error": "need an absolute device path"}
+        sh = None
+        try:
+            sh = self._open_root_telnet()
+            out_dir = os.path.join(os.path.expanduser("~"), "Desktop", "zlts20-files")
+            os.makedirs(out_dir, exist_ok=True)
+            base = posixpath.basename(path.rstrip("/")) or "root"
+            safe = re.sub(r"[^A-Za-z0-9_.-]", "_", base)
+            local = os.path.join(out_dir, safe + (".tar.gz" if is_dir else ""))
+            return self._pull(sh, path, local, is_dir=is_dir)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+        finally:
+            try:
+                if sh:
+                    sh.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _unlock_op(self, do: bool):
         """Open a short-lived root shell and read (or clear) the SIM lock.
