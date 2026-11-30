@@ -14,10 +14,15 @@ only, no co-author. No em dash.
 - amt [done, read-only+guarded]: engineering MODE (not AT); switch disabled.
 - cli [done]: ping/identify/info/dump/get/amt/usb.
 - gui [in progress]: see below.
-- shell [done]: enable daemons via goformId=TZ_CMD_SECURE_LOGIN (telnetdEnable/
-  dropbearEnable/adbEnable). Reliable path = flag + REBOOT_DEVICE (boot init
-  starts telnetd deterministically). Fallback = AT injection via send_at_tools
-  (url=<AT cmd>); unreliable, exact AT string needs a USB capture, not shipped.
+- shell [code done; blocked on THIS firmware]: enable daemons via
+  goformId=TZ_CMD_SECURE_LOGIN (telnetdEnable/dropbearEnable/adbEnable). The
+  flag PERSISTS (reads back 'y') but VERIFIED on the live unit: no daemon binds
+  on WiFi/LAN even after REBOOT_DEVICE (telnet 23, ssh 22, adb 5555 all closed).
+  The vendor patched the LAN-side daemon start. So on this build the shell needs
+  either (a) AT injection via send_at_tools (url=<AT cmd>) - the engineers'
+  workaround, exact AT string needs a USB capture (not shipped), or (b) the USB/
+  diag interface (daemon may bind there, not LAN). Code supports flag + reboot
+  (reliable on UNpatched builds) and the injection fallback.
 - tr069 [done]: app hosts a real CWMP ACS (zlts20/acs.py): Inform/InformResponse,
   GetParameterValues/SetParameterValues round-trip. NOTE this firmware exposes
   NO tr069 write goform, so the router's ACS URL cannot be set via web API here;

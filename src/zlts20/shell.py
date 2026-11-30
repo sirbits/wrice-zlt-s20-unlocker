@@ -190,10 +190,16 @@ def reboot_apply(client: ZltClient, host: str, *, want_ssh: bool = False,
     out = {"telnet_open": False, "ssh_open": False, "transport": None, "error": ""}
     try:
         set_secure(client, telnet=True, ssh=True if want_ssh else None)
-        reboot(client)
     except Exception as e:  # noqa: BLE001
-        out["error"] = f"reboot failed: {e}"
+        out["error"] = f"enable failed: {e}"
         return out
+    try:
+        reboot(client)
+    except Exception:  # noqa: BLE001
+        # REBOOT_DEVICE tears down the HTTP connection mid-response
+        # (RemoteDisconnected / ConnectionError); that means the reboot started,
+        # not that it failed. Proceed to wait for the daemon.
+        pass
     import time as _t
     _t.sleep(25)  # device is going down; don't hammer it
     deadline = _t.time() + wait
