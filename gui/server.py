@@ -80,9 +80,9 @@ def _page(title: str, body: str) -> bytes:
         return ' class="on"' if k else ''
     side = ('<aside class="side"><div class="side-brand">wrice<span>ZLT S20</span></div>'
             '<nav><a href="/device"%s>Device</a><a href="/shell"%s>Shell</a>'
-            '<a href="/tr069"%s>TR-069</a></nav>'
+            '<a href="/firmware"%s>Firmware</a><a href="/tr069"%s>TR-069</a></nav>'
             '<div class="side-foot">local console</div></aside>'
-            % (on("device" in tl), on("shell" in tl),
+            % (on("device" in tl), on("shell" in tl), on("firmware" in tl),
                on("069" in title or "ACS" in title)))
     html = ('<!doctype html><html><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -248,7 +248,7 @@ details summary{color:var(--muted);cursor:pointer;font-size:12px}
 .card,button,a.btn,input,select,textarea,.tag,.pill,pre,#term,code,.kbd,.topbar nav a,#term canvas{border-radius:0 !important}
 </style>"""
 
-_LANDING = r"""<div class="wrap"><h1>Console</h1><div class="grid"><a class="card" href="/device" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device controls</h3><div style="font-weight:600;color:var(--ink)">APN, network mode, operator, band, antenna</div></a><a class="card" href="/shell" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device shell</h3><div style="font-weight:600;color:var(--ink)">Root terminal, firmware dump</div></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">TR-069 / ACS</h3><div style="font-weight:600;color:var(--ink)">CWMP ACS, point device</div></a></div></div>"""
+_LANDING = r"""<div class="wrap"><h1>Console</h1><div class="grid"><a class="card" href="/device" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device controls</h3><div style="font-weight:600;color:var(--ink)">APN, network mode, operator, band, antenna</div></a><a class="card" href="/shell" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device shell</h3><div style="font-weight:600;color:var(--ink)">Root terminal (telnet / SSH)</div></a><a class="card" href="/firmware" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Firmware</h3><div style="font-weight:600;color:var(--ink)">Partitions, dump to Desktop</div></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">TR-069 / ACS</h3><div style="font-weight:600;color:var(--ink)">CWMP ACS, point device</div></a></div></div>"""
 
 _DEVICE = r"""<div class="wrap">
 <div class="row" style="justify-content:space-between;margin:22px 0 14px">
@@ -324,18 +324,20 @@ loadStatus();
 </script>"""
 
 _SHELL = r"""<div class="wrap">
-<div class="row" style="justify-content:space-between;margin:22px 0 14px">
+<div class="row" style="justify-content:space-between;margin:22px 0 12px">
 <h1 style="margin:0">Shell <span class="tag" id="host" style="vertical-align:middle">...</span></h1>
 <div class="row"><span class="pill" id="connpill">offline</span><span id="st" class="sub" style="margin:0"></span></div></div>
+<div class="row" style="margin-bottom:10px;gap:8px">
+<label style="align-self:center">Link</label>
+<select id="conn" onchange="connect()" title="Connection to the router; Auto picks the most stable detected"><option value="auto">Auto</option><option value="wifi">WiFi</option><option value="lan">LAN cable</option><option value="usb">USB</option></select>
+<label style="align-self:center">Shell</label>
+<select id="stype" onchange="connect()"><option value="telnet">telnet</option><option value="ssh">SSH</option></select>
+<button class="pri" id="recon" onclick="connect()">Reconnect</button>
+<button onclick="enableTelnet()" title="Set the persisted telnet flag and reboot (survives future reboots)">Enable telnet (reboot)</button></div>
+<div style="position:relative">
 <div id="term"></div>
-<div class="row" style="justify-content:space-between;margin-top:12px">
-<div class="row"><button class="pri" id="recon" onclick="connect()">Reconnect</button>
-<button onclick="enableTelnet()" title="Set the persisted telnet flag and reboot (survives future reboots)">Enable telnet (reboot)</button>
-<button onclick="term.reset()">Clear</button></div>
-<div class="row"><span id="fwst" class="sub" style="margin:0"></span>
-<button onclick="fwList()">Partitions</button>
-<button onclick="fwDump('')">Dump firmware</button></div></div>
-<table id="fwtbl" style="margin-top:10px"></table>
+<button onclick="term.reset()" title="Clear" style="position:absolute;right:12px;bottom:12px;z-index:3;padding:4px 11px;font-size:12px;opacity:.82">Clear</button>
+</div>
 </div>
 <link rel="stylesheet" href="/vendor/xterm.css">
 <script src="/vendor/xterm.js"></script>
@@ -352,8 +354,10 @@ var WS=null;
 function setConn(on,txt){var p=document.getElementById('connpill');p.textContent=txt||(on?'connected':'offline');p.style.color=on?'var(--ok)':'var(--muted)';}
 function connect(){
   if(WS){try{WS.close();}catch(e){}WS=null;}
-  var st=document.getElementById('st');st.textContent=' enabling daemon + connecting...';setConn(false,'connecting');
-  var ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws/shell');
+  var st=document.getElementById('st');st.textContent=' connecting...';setConn(false,'connecting');
+  var q='?transport='+encodeURIComponent(document.getElementById('stype').value)+
+        '&method='+encodeURIComponent(document.getElementById('conn').value);
+  var ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws/shell'+q);
   ws.binaryType='arraybuffer';WS=ws;
   ws.onopen=function(){setConn(true,'connected');st.textContent='';doFit();term.focus();};
   ws.onmessage=function(e){if(typeof e.data==='string')term.write(e.data);else term.write(new Uint8Array(e.data));};
@@ -361,26 +365,50 @@ function connect(){
   ws.onerror=function(){st.innerHTML=' <span class=bad>websocket error</span>';};
 }
 term.onData(function(d){if(WS&&WS.readyState===1)WS.send(d);});
-connect();
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
+async function loadMethods(){try{var d=await (await fetch('/api/shell/methods')).json();
+  var sel=document.getElementById('conn');
+  var usbOpt=sel.querySelector('option[value="usb"]');if(usbOpt)usbOpt.disabled=!d.usb;
+  var autoOpt=sel.querySelector('option[value="auto"]');
+  if(autoOpt&&d.recommended)autoOpt.textContent='Auto ('+d.recommended+(d.rtt!=null?', '+d.rtt+'ms':'')+')';
+  // reflect the detected link on the status line
+  if(d.recommended&&sel.value==='auto')document.getElementById('st').innerHTML=' <span class=mut>link: '+d.recommended+'</span>';
+}catch(e){}}
+loadMethods();connect();
 async function enableTelnet(){
   term.write('\r\n[enable] setting the persisted telnet flag and rebooting the router (~2.5 min, telnet then stays on after boots)...\r\n');
   var d=await post('/api/shell/reboot',{transport:'telnet'});
   if(d.ok){term.write('[enable] telnet is up ('+(d.transport||'telnet')+'); connecting...\r\n');connect();}
   else term.write('[enable] failed: '+((d.error||'unknown')+'').replace(/[<>]/g,'')+'\r\n');}
-async function ensureLineShell(){var d=await post('/api/shell/open',{transport:'telnet'});return d.ok;}
-async function fwList(){var s=document.getElementById('fwst');s.textContent=' opening line shell...';
-  if(!await ensureLineShell()){s.textContent=' could not open line shell';return;}
-  s.textContent=' reading...';var d=await post('/api/fw/list',{});if(!d.ok){s.textContent=' '+(d.error||'failed');return;}
+fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').textContent=d.host);
+</script>"""
+
+_FIRMWARE = r"""<div class="wrap">
+<div class="row" style="justify-content:space-between;margin:22px 0 12px">
+<h1 style="margin:0">Firmware <span class="tag" id="host" style="vertical-align:middle">...</span></h1>
+<div class="row"><span class="pill" id="fwconn">shell needed</span>
+<button class="pri" onclick="fwList()">List partitions</button>
+<button id="btnDumpAll" onclick="fwDump('')" disabled>Dump all to Desktop</button></div></div>
+<div id="fwst" class="sub"></div>
+<div class="card pad0" style="padding:0;margin-top:6px"><table id="fwtbl"><tr><td class="sub" style="padding:16px">List partitions to begin. This opens a root shell on the device (connect it in Shell first if it needs a login), reads <code>/proc/mtd</code>, and streams each partition out as base64 to your Desktop.</td></tr></table></div>
+</div>
+<script>
+async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
+function setFwConn(on){var p=document.getElementById('fwconn');p.textContent=on?'shell ready':'shell needed';p.style.color=on?'var(--ok)':'var(--muted)';
+  document.getElementById('btnDumpAll').disabled=!on;}
+async function ensureLineShell(){var d=await post('/api/shell/open',{transport:'telnet'});setFwConn(d.ok);return d.ok;}
+async function fwList(){var s=document.getElementById('fwst');s.textContent=' opening root shell...';
+  if(!await ensureLineShell()){s.innerHTML=' <span class=bad>could not open a root shell - connect it on the Shell page first (it may need a login)</span>';return;}
+  s.textContent=' reading /proc/mtd...';var d=await post('/api/fw/list',{});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}
   s.textContent=' '+d.parts.length+' partitions';var t='<tr><th>Device</th><th>Name</th><th>Size</th><th></th></tr>';
   d.parts.forEach(function(p){t+='<tr><td><code>'+p.dev+'</code></td><td>'+p.name+'</td><td>'+(p.size/1024).toFixed(0)+' KB</td>'+
     '<td><button onclick="fwDump(\''+p.dev+'\')">Dump</button></td></tr>';});
   document.getElementById('fwtbl').innerHTML=t;}
-async function fwDump(dev){var s=document.getElementById('fwst');s.textContent=' opening line shell...';
-  if(!await ensureLineShell()){s.textContent=' could not open line shell';return;}
-  s.textContent=' dumping '+(dev||'all')+'...';
-  var d=await post('/api/fw/dump',{dev:dev});if(!d.ok){s.textContent=' '+(d.error||'failed');return;}
-  s.textContent=' saved: '+d.result.map(function(r){return r.error?(r.dev+' ERR'):(r.dev+' '+(r.bytes/1024).toFixed(0)+'KB');}).join(', ');}
+async function fwDump(dev){var s=document.getElementById('fwst');
+  if(!await ensureLineShell()){s.innerHTML=' <span class=bad>no root shell</span>';return;}
+  s.textContent=' dumping '+(dev||'all')+' (base64 stream, can be slow)...';
+  var d=await post('/api/fw/dump',{dev:dev});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}
+  s.innerHTML=' <span class=ok>saved to Desktop: '+d.result.map(function(r){return r.error?(r.dev+' ERR'):(r.dev+' '+(r.bytes/1024).toFixed(0)+'KB');}).join(', ')+'</span>';}
 fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').textContent=d.host);
 </script>"""
 
@@ -605,6 +633,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, _page("Device controls", _DEVICE))
         elif p == "/shell":
             self._send(200, _page("Device shell", _SHELL))
+        elif p == "/firmware":
+            self._send(200, _page("Firmware", _FIRMWARE))
         elif p == "/tr069":
             self._send(200, _page("TR-069 ACS", _TR069))
         elif p == "/ws/tr069":
@@ -615,6 +645,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._serve_vendor(p[len("/vendor/"):])
         elif p == "/api/host":
             self._json({"host": self.state.device_host})
+        elif p == "/api/shell/methods":
+            self._json(self._shell_methods())
         elif p == "/api/tr069/state":
             self._json(self.state.acs.state(self._acs_url()))
         elif p.startswith("/files/"):
@@ -702,7 +734,11 @@ class _Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
 
+        from urllib.parse import urlparse, parse_qs
+        transport = (parse_qs(urlparse(self.path).query).get("transport") or ["telnet"])[0]
         host = self.state.device_host
+        if transport == "ssh":
+            return self._ws_ssh(wsock, send_lock, wsend, host)
         # If telnet is already listening, connect straight away; otherwise the
         # enable goform needs an AUTHENTICATED client, so use logged_client().
         res = {}
@@ -786,6 +822,75 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 dev.close()
             except OSError:
+                pass
+
+    def _ws_ssh(self, wsock, send_lock, wsend, host):
+        """Bridge xterm to the device's dropbear SSH (8357) via paramiko."""
+        try:
+            import paramiko
+        except Exception:  # noqa: BLE001
+            wsend("\r\n[ssh] paramiko is not installed; use the telnet shell.\r\n")
+            return
+        port = shmod.first_open(host, shmod.SSH_PORTS) or shmod.SSH_PORT
+        pw = self.state.password or ""
+        try:
+            cli = paramiko.SSHClient()
+            cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            cli.connect(host, port=port, username="root", password=pw,
+                        look_for_keys=False, allow_agent=False, timeout=8)
+            chan = cli.invoke_shell(term="xterm")
+            chan.settimeout(0.5)
+        except Exception as e:  # noqa: BLE001
+            wsend("\r\n[ssh] connect %s:%d failed: %s\r\n" % (host, port, e))
+            return
+        wsend("\r\n[ssh] connected %s:%d (dropbear)\r\n" % (host, port))
+        stop = threading.Event()
+
+        def pump():
+            try:
+                while not stop.is_set():
+                    try:
+                        data = chan.recv(4096)
+                    except socket.timeout:
+                        if chan.closed:
+                            break
+                        continue
+                    except Exception:  # noqa: BLE001
+                        break
+                    if not data:
+                        break
+                    wsend(data)
+            finally:
+                stop.set()
+                wsend("\r\n[ssh] session closed\r\n")
+                with send_lock:
+                    try:
+                        _ws_send(wsock, b"", op=0x8)
+                    except OSError:
+                        pass
+
+        reader = threading.Thread(target=pump, daemon=True)
+        reader.start()
+        wsock.settimeout(1.0)
+        buf = bytearray()
+        try:
+            while not stop.is_set():
+                frame = _ws_recv_frame(wsock, buf)
+                if frame is None:
+                    continue
+                op, payload = frame
+                if op == 0x8:
+                    break
+                if op in (0x0, 0x1, 0x2) and payload:
+                    try:
+                        chan.send(payload)
+                    except Exception:  # noqa: BLE001
+                        break
+        finally:
+            stop.set()
+            try:
+                cli.close()
+            except Exception:  # noqa: BLE001
                 pass
 
     def _serve_push_file(self, name):
@@ -1131,6 +1236,57 @@ class _Handler(BaseHTTPRequestHandler):
         return ops
 
     # -- shell handlers --
+    def _shell_methods(self):
+        """Detect how the device is reachable and recommend the most stable
+        link. WiFi/LAN both reach the router over IP (same endpoint); USB is a
+        serial path. Best-effort wired-vs-wireless on Windows via netsh."""
+        host = self.state.device_host
+        t0 = time.time()
+        reachable = (shmod.probe_port(host, 4719, timeout=1.5)
+                     or shmod.probe_port(host, 23, timeout=1.0)
+                     or shmod.probe_port(host, 8357, timeout=1.0)
+                     or shmod.probe_port(host, 80, timeout=1.0))
+        rtt = int((time.time() - t0) * 1000) if reachable else None
+        usb = False
+        try:
+            from zlts20 import usb as usbmod
+            usb = bool(usbmod.zte_ports())
+        except Exception:  # noqa: BLE001
+            usb = False
+        link = self._link_type(host) if reachable else None
+        rec = (link or "wifi") if reachable else ("usb" if usb else "wifi")
+        return {"ok": True, "reachable": bool(reachable), "rtt": rtt,
+                "usb": usb, "link": link, "recommended": rec}
+
+    def _link_type(self, host):
+        """'lan' | 'wifi' | None - which local adapter reaches the device."""
+        if os.name != "nt":
+            return None
+        try:
+            import subprocess
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect((host, 9))
+            local_ip = s.getsockname()[0]
+            s.close()
+            out = subprocess.run(
+                ["netsh", "interface", "ip", "show", "addresses"],
+                capture_output=True, text=True, timeout=4).stdout
+            name = None
+            for block in out.split("Configuration for interface"):
+                if local_ip in block and '"' in block:
+                    name = block.split('"')[1]
+                    break
+            if not name:
+                return None
+            low = name.lower()
+            if any(w in low for w in ("wi-fi", "wifi", "wireless", "wlan")):
+                return "wifi"
+            if any(w in low for w in ("ethernet", "lan", "local area")):
+                return "lan"
+            return None
+        except Exception:  # noqa: BLE001
+            return None
+
     def _shell_open(self, b):
         st = self.state
         transport = b.get("transport", "telnet")
