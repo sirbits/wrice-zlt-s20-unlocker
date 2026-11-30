@@ -16,6 +16,7 @@ dependencies = ["requests>=2.31"]
 [project.optional-dependencies]
 shell = ["paramiko>=3.4"]
 build = ["pyinstaller>=6.6"]
+gui = ["pywebview>=5.0"]
 dev = ["pytest>=8.0"]
 
 [project.scripts]

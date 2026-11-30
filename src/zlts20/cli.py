@@ -100,6 +100,16 @@ def cmd_dump(args) -> int:
     return 0
 
 
+def cmd_amt(args) -> int:
+    """Read-only AMT / engineering-mode status (see docs/AMT.md)."""
+    from . import amt
+    c = _client(args)
+    if not args.anon:
+        _auth(c, args)
+    print(json.dumps(amt.amt_status(c), indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="zlts20", description=__doc__)
     p.add_argument("--host", default="192.168.1.1")
@@ -119,6 +129,10 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("cmds", nargs="+")
     g.add_argument("--anon", action="store_true", help="skip login (for get_* probes)")
     g.set_defaults(func=cmd_get)
+
+    am = sub.add_parser("amt", help="read-only AMT/engineering-mode status")
+    am.add_argument("--anon", action="store_true", help="skip login")
+    am.set_defaults(func=cmd_amt)
 
     return p
 

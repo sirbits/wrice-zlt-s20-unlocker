@@ -113,6 +113,21 @@ python build.py                        # -> dist/zlts20.exe
 dist\zlts20\zlts20.exe ping
 ```
 
+## Desktop GUI
+
+A frameless desktop app in the MyExe VPN design language (fixed 386x311, clay
+theme, custom drag), laid out in **columns**: a main display column plus a
+control rail (close, minimize, theme, export data, shell, disclaimer). It reads
+the device read-only through the zlts20 library.
+
+```
+pip install pywebview
+python gui/app.py
+```
+
+`AMT` (engineering mode) is documented in [docs/AMT.md](docs/AMT.md): it is a
+ZTE modem *mode*, not an AT command, so it is exposed read-only behind a guard.
+
 ## Project layout
 
 ```
