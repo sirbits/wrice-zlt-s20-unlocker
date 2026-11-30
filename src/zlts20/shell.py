@@ -19,6 +19,7 @@ paramiko only when it is installed.
 
 from __future__ import annotations
 
+import re
 import socket
 import time
 from typing import Dict, Optional
@@ -274,6 +275,16 @@ def reboot_apply(client: ZltClient, host: str, *, want_ssh: bool = False,
 
 _IAC, _DONT, _DO, _WONT, _WILL, _SB, _SE = 255, 254, 253, 252, 251, 250, 240
 
+_ANSI_CSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_ANSI_OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def _ends_with_prompt(buf: bytearray) -> bool:
+    """True if the tail looks like a returned busybox shell prompt (``# `` / ``$ ``)."""
+    s = bytes(buf[-96:]).decode("utf-8", "replace")
+    s = _ANSI_OSC.sub("", _ANSI_CSI.sub("", s))
+    return bool(re.search(r"[#$] $", s)) or s.endswith("# ") or s.endswith("$ ")
+
 
 class TelnetShell:
     """Minimal line-oriented telnet shell. Refuses all option negotiation."""
@@ -300,12 +311,36 @@ class TelnetShell:
         return banner
 
     def exec(self, cmd: str, settle: float = 0.6) -> str:
-        """Run one command; return everything printed until the stream idles."""
+        """Run one command; return as soon as the shell prompt returns.
+
+        Prompt-aware so a fast command costs ~50ms instead of always paying a
+        fixed idle wait. Falls back to an idle-based stop (``settle`` + grace)
+        when no prompt is seen, e.g. a command that is still streaming output.
+        """
         if not self.sock:
             raise RuntimeError("not connected")
         self._write(cmd.rstrip("\n") + "\n")
-        time.sleep(settle)
-        return self._read(1.2)
+        hard = time.time() + 12.0
+        idle = max(0.25, settle)
+        last = time.time()
+        chunks = bytearray()
+        self.sock.settimeout(0.2)
+        while time.time() < hard:
+            try:
+                b = self.sock.recv(4096)
+            except socket.timeout:
+                if chunks and _ends_with_prompt(chunks):
+                    break
+                if time.time() - last > idle:
+                    break
+                continue
+            if not b:
+                break
+            chunks += b
+            last = time.time()
+            if _ends_with_prompt(chunks):
+                break
+        return self._strip_iac(chunks)
 
     def close(self) -> None:
         try:
