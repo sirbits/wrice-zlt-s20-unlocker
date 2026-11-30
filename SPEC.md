@@ -79,6 +79,19 @@ recoverable; do NOT run/bundle/commit it (git-ignored). To get its exact
 protocol: USB capture while user runs it, then parse. Until then implement
 STANDARD ZTE AMT over the USB path; AMT stays read-only + guarded.
 
+## Requests registry (spec-driven; keep current)
+Status: [x]=done+in repo, [~]=partial, [ ]=pending.
+- [x] GUI: muted dark "operator" theme for the browser consoles (not the MyExe clay look). gui/server.py _CSS.
+- [x] GUI: interactive device shell - persistent session, command history (Up/Down), Ctrl-C/raw, click-to-focus. (Line shell; full-screen TUIs not supported over telnet.)
+- [x] GUI: full-fledged CWMP ACS console - every RPC (Get/SetParameterValues, GetParameterNames, Get/SetParameterAttributes, AddObject/DeleteObject, Download/Upload, Reboot, FactoryReset, GetRPCMethods, ScheduleInform), ConnectionRequest, data-model browser, param search, name+value dropdowns from discovered params. acs.py + gui/server.py _TR069.
+- [x] GUI: device admin login box (POST /api/login) for web-API ops.
+- [x] GUI: WebSocket real-time ACS state push (/ws/tr069) with polling fallback.
+- [x] Hidden TR-069 write goform FOUND + verified live: goformId=setTR069Config (acsUrl/acsUsername/acsPassword/acsAuth/tr069Enable), handled by goahead, absent from service.js. Sets tr069_ServerURL over the plain web API, no shell/injection/config.bin. goforms.set_tr069_config + GUI "point device at ACS". (restartTr069 goform returns result=failure on web; apply via onbox.restart_cwmp or reboot.)
+- [x] Window background translucent while content stays solid: app.py transparent=True + index.html body rgba tint (cards/panels remain opaque).
+- [ ] Enumerate ALL hidden goforms; especially hidden enables for telnetd / dropbear(ssh) / adbd. NB engineers may REMOVE those binaries, so also find the best-available path.
+- [ ] Best CARRIER unlock (SIM/network unlock) path - supersede the old temp method. Investigate AT unlock (AT+CLCK / vendor), nv simlock params, and the AMT path (AmtTool.exe is Enigma-packed; protocol needs a USB capture).
+- Process: spec-driven, token-lean; every new request recorded here before coding.
+
 ## Rules
 Token-lean: terse replies, cite path:line, no re-reads, cap command output.
 Verify against live router at 192.168.1.1 (anonymous/read-only unless user OKs).

@@ -28,7 +28,7 @@ WEB = Path(__file__).resolve().parent / "web"
 HOST = os.environ.get("ZLT_HOST", "192.168.1.1")
 
 # MyExe VPN geometry (stack column 386, total stack height 311).
-WIN_W, WIN_H = 386, 311
+WIN_W, WIN_H = 400, 311
 CLAY = "#fdfaf7"
 
 
@@ -300,7 +300,7 @@ def main() -> int:
         "wrice ZLT S20",
         url=str(WEB / "index.html"),
         width=WIN_W, height=WIN_H,
-        frameless=True, easy_drag=False, on_top=False,
+        frameless=True, easy_drag=False, on_top=False, transparent=True,
         background_color=CLAY, text_select=False,
         min_size=(WIN_W, WIN_H),
         js_api=api,

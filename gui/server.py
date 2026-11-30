@@ -94,68 +94,61 @@ def _ws_send(sock, data) -> None:
 
 
 _CSS = r"""<style>
-:root{--bg:#0d1117;--panel:#131a22;--panel2:#0f151c;--line:#232e3a;--line2:#2d3a48;
---ink:#c6d2de;--ink2:#e6edf3;--muted:#6e7d8d;--accent:#6f9fb5;--accent2:#5c8799;
---amber:#c99a53;--ok:#5aa97e;--bad:#c96d6d;--warn:#c99a53;
+:root{--bg:#0b0d0f;--panel:#101316;--panel2:#0d1013;--line:#23282e;--line2:#2e343b;
+--ink:#c3c8ce;--ink2:#e4e8ec;--muted:#697079;--accent:#9aa7a0;--accentdim:#161b19;
+--ok:#8fae95;--bad:#c08a8a;--warn:#c0ab84;
 --mono:"Cascadia Mono","JetBrains Mono","Consolas",ui-monospace,monospace;
 --sans:"Inter","Segoe UI",system-ui,sans-serif}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);font:13.5px/1.5 var(--sans);color:var(--ink);
-min-height:100vh;-webkit-font-smoothing:antialiased}
-.wrap{max-width:1040px;margin:0 auto;padding:0 18px 60px}
+body{margin:0;background:var(--bg);font:13px/1.5 var(--mono);color:var(--ink);min-height:100vh}
+.wrap{max-width:1060px;margin:0 auto;padding:0 16px 56px}
 .topbar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:14px;
-padding:12px 18px;margin:0 -18px 18px;background:rgba(13,17,23,.85);backdrop-filter:blur(6px);
-border-bottom:1px solid var(--line)}
-.brand{font:600 14px var(--mono);color:var(--ink2);letter-spacing:.3px}
-.brand b{color:var(--accent)}
-.topbar nav{display:flex;gap:6px;margin-left:auto}
-.topbar nav a{font:600 12.5px var(--sans);color:var(--muted);text-decoration:none;
-padding:6px 11px;border-radius:7px}
-.topbar nav a:hover{color:var(--ink2);background:#18212b}
-.topbar nav a.on{color:var(--accent);background:#142029}
-h1{font:600 19px/1.2 var(--sans);margin:14px 0 4px;letter-spacing:.2px}
-h3{font:600 11.5px var(--sans);margin:0 0 10px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px}
-.sub{color:var(--muted);margin:0 0 16px;font-size:12.5px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:15px;margin:11px 0}
-.card.pad0{padding:0;overflow:hidden}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:11px}
+padding:9px 16px;margin:0 -16px 16px;background:var(--bg);border-bottom:1px solid var(--line)}
+.brand{font:600 13px var(--mono);color:var(--ink2);letter-spacing:.5px}.brand b{color:var(--muted)}
+.topbar nav{display:flex;gap:2px;margin-left:auto}
+.topbar nav a{font:600 12px var(--mono);color:var(--muted);text-decoration:none;padding:5px 10px;border:1px solid transparent}
+.topbar nav a:hover{color:var(--ink2);border-color:var(--line)}
+.topbar nav a.on{color:var(--ink2);border-color:var(--line2);background:var(--panel)}
+h1{font:600 16px/1.2 var(--mono);margin:14px 0 4px;color:var(--ink2);letter-spacing:.3px}
+h3{font:600 11px var(--mono);margin:0 0 10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px}
+.sub{color:var(--muted);margin:0 0 14px;font-size:12px}
+.card{background:var(--panel);border:1px solid var(--line);padding:14px;margin:10px 0}
+.card.pad0{padding:0}
+.row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media(max-width:720px){.grid{grid-template-columns:1fr}}
 a.btn,button,input,select,textarea{font:inherit}
-button,a.btn{background:#1b2832;color:var(--ink2);border:1px solid var(--line2);border-radius:7px;
-padding:7px 13px;cursor:pointer;text-decoration:none;display:inline-block;font-weight:600;font-size:12.5px}
-button:hover,a.btn:hover{background:#21303c;border-color:#3a4a5a}
-button.pri{background:var(--accent2);border-color:var(--accent);color:#07141a}
-button.pri:hover{background:var(--accent)}
-button.danger{color:#e9a2a2;border-color:#4a2e2e}button.danger:hover{background:#2a1c1c}
+button,a.btn{background:#171b1f;color:var(--ink2);border:1px solid var(--line2);
+padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-block;font-weight:600;font-size:12px}
+button:hover,a.btn:hover{background:#1d2227;border-color:#3a4149}
+button.pri{background:#20262b;border-color:#404850;color:var(--ink2)}
+button.pri:hover{background:#262d33}
+button.danger{color:#cf9c9c;border-color:#4a3030}button.danger:hover{background:#231a1a}
 button:disabled{opacity:.4;cursor:default}
-input,select,textarea{border:1px solid var(--line2);border-radius:7px;padding:7px 9px;
-background:#0b1118;color:var(--ink2)}
-input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px rgba(111,159,181,.18)}
-input{min-width:150px}input::placeholder,textarea::placeholder{color:#4f5e6d}
-label{font-size:11.5px;color:var(--muted);font-weight:600}
-pre,#term{background:#080c11;color:#bcd0c6;border:1px solid var(--line);border-radius:9px;padding:12px;
+input,select,textarea{border:1px solid var(--line2);padding:6px 9px;background:#07090b;color:var(--ink2)}
+input:focus,select:focus,textarea:focus{outline:none;border-color:#454d55}
+input{min-width:150px}input::placeholder,textarea::placeholder{color:#4b535b}
+label{font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.5px}
+pre,#term{background:#060708;color:#b7c0b9;border:1px solid var(--line);padding:11px;
 font:12.5px/1.5 var(--mono);white-space:pre-wrap;word-break:break-word;overflow:auto}
 #term{height:52vh;cursor:text}
 #term .pfx{color:var(--accent)}#term .er{color:var(--bad)}#term .mut{color:var(--muted)}
-.termline{display:flex;gap:8px;align-items:center;background:#080c11;border:1px solid var(--line);
-border-radius:9px;padding:5px 11px;margin-top:9px}
+.termline{display:flex;gap:8px;align-items:center;background:#060708;border:1px solid var(--line);padding:5px 10px;margin-top:8px}
 .termline .ps{color:var(--accent);font:13px var(--mono)}
 .termline input{flex:1;font-family:var(--mono);border:none;background:transparent;padding:4px 0;min-width:0}
-.termline input:focus{box-shadow:none}
-.tag{font:600 11px var(--mono);padding:2px 8px;border-radius:999px;background:#152029;color:var(--accent);border:1px solid #243744}
-.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
-table{width:100%;border-collapse:collapse;font-size:12.5px}
-td,th{border-bottom:1px solid var(--line);padding:6px 9px;text-align:left;vertical-align:top}
-th{color:var(--muted);font-weight:600;text-transform:uppercase;font-size:10.5px;letter-spacing:.5px;position:sticky;top:0;background:var(--panel)}
-tr:hover td{background:#121a22}
-code{font-family:var(--mono);background:#101922;color:#9bc3b4;padding:1px 5px;border-radius:4px;border:1px solid var(--line)}
+.termline input:focus{border:none}
+.tag{font:600 11px var(--mono);padding:2px 7px;background:#0e1316;color:var(--accent);border:1px solid var(--line2)}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.mut{color:var(--muted)}
+table{width:100%;border-collapse:collapse;font-size:12px}
+td,th{border-bottom:1px solid var(--line);padding:5px 9px;text-align:left;vertical-align:top}
+th{color:var(--muted);font-weight:600;text-transform:uppercase;font-size:10px;letter-spacing:.5px;position:sticky;top:0;background:var(--panel)}
+tr:hover td{background:#0f1316}
+code{font-family:var(--mono);background:#0e1215;color:#aeb8b1;padding:1px 5px;border:1px solid var(--line)}
 .scroll{max-height:46vh;overflow:auto}
 details summary{color:var(--muted);cursor:pointer}
-.kbd{font:11px var(--mono);background:#101922;border:1px solid var(--line2);border-radius:4px;padding:1px 5px;color:var(--muted)}
-.pill{display:inline-block;font:600 10.5px var(--mono);padding:2px 7px;border-radius:999px;border:1px solid var(--line2);color:var(--muted)}
-::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#202c38;border-radius:6px}
-::-webkit-scrollbar-track{background:transparent}
+.kbd{font:11px var(--mono);background:#0e1215;border:1px solid var(--line2);padding:1px 5px;color:var(--muted)}
+.pill{display:inline-block;font:600 10px var(--mono);padding:2px 7px;border:1px solid var(--line2);color:var(--muted)}
+::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#1c2127}::-webkit-scrollbar-track{background:transparent}
 </style>"""
 
 _LANDING = r"""<div class="wrap"><div class="topbar"><span class="brand">wrice <b>//</b> ZLT S20</span><nav><a href="/shell">shell</a><a href="/tr069">tr-069</a></nav></div><h1>Device console</h1><p class="sub">Local operator console for the parts that do not fit the app window. Everything is served locally.</p><div class="grid"><a class="card" href="/shell" style="text-decoration:none;color:inherit"><h3>Device shell</h3><p class="sub" style="margin:0">Root telnet/SSH, firmware dump, on-box nv/TR-069.</p></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit"><h3>TR-069 / ACS</h3><p class="sub" style="margin:0">Full CWMP ACS: every RPC, data-model browser, point-at-ACS.</p></a></div></div>"""
@@ -260,13 +253,13 @@ or press <b>Connection Request</b> below to make it connect now.</p>
 <div class="card"><h3>Point this device at the ACS &mdash; web API, no shell</h3>
 <p class="sub">Uses the firmware's hidden <code>setTR069Config</code> goform (handled by
 goahead, not shown in the stock UI). Sets <code>tr069_ServerURL</code> to this ACS and
-enables TR-069. A reboot (or a shell <code>netcwmpd</code> restart) applies it.</p>
-<div class="row"><label>Admin</label><input id="adminpw" type="password" placeholder="device admin password (admin)" style="min-width:150px">
-<button onclick="login()">Log in</button><span id="loginst" class="sub"></span></div>
-<div class="row" style="margin-top:8px">
+enables TR-069; a reboot (or a shell <code>netcwmpd</code> restart) applies it. Signed in
+through the desktop app.</p>
+<div class="row">
 <input id="seturl" placeholder="ACS URL (blank = this ACS)" style="min-width:300px">
 <button class="pri" onclick="pointAcs()">Set ACS on device</button>
-<span id="setst" class="sub"></span></div></div>
+<span id="setst" class="sub"></span></div>
+<div id="devcfg" class="sub" style="margin-top:6px"></div></div>
 
 <div class="grid">
 <div class="card"><h3>Last Inform</h3>
@@ -364,12 +357,16 @@ async function queueOp(){var op=document.getElementById('op').value;
   if(op==='get')b.names=b.name.split(',').map(s=>s.trim()).filter(Boolean);
   await post('/api/tr069/queue',b);refresh();}
 async function clearPending(){await post('/api/tr069/clear',{});refresh();}
-async function login(){var s=document.getElementById('loginst');s.textContent=' logging in...';
-  var d=await post('/api/login',{password:document.getElementById('adminpw').value});
-  s.innerHTML=d.ok?' <span class=ok>logged in</span>':' <span class=bad>'+esc(d.error||'failed')+'</span>';}
+async function loadDevCfg(){var d=await post('/api/tr069/devcfg',{});var e=document.getElementById('devcfg');
+  if(!d.ok){e.innerHTML='<span class=mut>current device config unavailable (sign in on the app)</span>';return;}
+  // auto-fill CR creds + current ACS url so the user does not have to know them
+  if(d.cr_user&&!document.getElementById('cru').value)document.getElementById('cru').value=d.cr_user;
+  if(d.cr_pass&&!document.getElementById('crp').value)document.getElementById('crp').value=d.cr_pass;
+  if(d.server_url)document.getElementById('seturl').placeholder='current: '+d.server_url;
+  e.innerHTML='<span class=mut>device: tr069_ServerURL='+esc(d.server_url||'(unset)')+' &middot; interval='+esc(d.interval||'?')+'s &middot; CR user='+esc(d.cr_user||'(none)')+'</span>';}
 async function pointAcs(){var s=document.getElementById('setst');s.textContent=' setting...';
   var d=await post('/api/tr069/setacs',{url:document.getElementById('seturl').value});
-  if(d.ok)s.innerHTML=' <span class=ok>set tr069_ServerURL = '+esc(d.url)+' (reboot or restart netcwmpd to apply)</span>';
+  if(d.ok){s.innerHTML=' <span class=ok>set tr069_ServerURL = '+esc(d.url)+' (reboot or restart netcwmpd to apply)</span>';loadDevCfg();}
   else s.innerHTML=' <span class=bad>'+esc(d.error||'failed')+'</span>';}
 async function connReq(){var s=document.getElementById('crst');s.textContent='sending connection request...';
   var d=await post('/api/tr069/connreq',{username:document.getElementById('cru').value,password:document.getElementById('crp').value});
@@ -398,7 +395,7 @@ function connectWS(){try{
   ws.onclose=function(){WSOK=false;setTimeout(connectWS,3000);};
   ws.onerror=function(){try{ws.close();}catch(e){}};
 }catch(e){WSOK=false;}}
-opChange();refresh();loadFiles();connectWS();
+opChange();refresh();loadFiles();loadDevCfg();connectWS();
 setInterval(function(){if(!WSOK)refresh();},4000);  // poll only if WS is down
 </script>"""
 
@@ -521,6 +518,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._tr069_connreq(b))
         elif p == "/api/tr069/setacs":
             self._json(self._tr069_setacs(b))
+        elif p == "/api/tr069/devcfg":
+            self._json(self._tr069_devcfg())
         elif p == "/api/tr069/download":
             self._json(self._tr069_download(b))
         elif p == "/api/tr069/files":
@@ -568,6 +567,24 @@ class _Handler(BaseHTTPRequestHandler):
             c = self.state.logged_client()
             Writes(c).set_tr069_config(url, username="zlts20", password="zlts20")
             return {"ok": True, "url": url}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    def _tr069_devcfg(self):
+        """Read the device's current TR-069 nv (over the web API) so the GUI can
+        auto-fill CR creds and show the current ACS URL - the user need not know them."""
+        keys = ["tr069_ConnectionRequestUname", "tr069_ConnectionRequestPassword",
+                "tr069_ServerURL", "tr069_PeriodicInformInterval", "tr069_PeriodicInformEnable"]
+        try:
+            c = self.state.logged_client()
+            d = c.get(*keys, multi=True)
+            if not isinstance(d, dict):
+                d = {}
+            return {"ok": True,
+                    "cr_user": d.get("tr069_ConnectionRequestUname", "") or "",
+                    "cr_pass": d.get("tr069_ConnectionRequestPassword", "") or "",
+                    "server_url": d.get("tr069_ServerURL", "") or "",
+                    "interval": d.get("tr069_PeriodicInformInterval", "") or ""}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
 
