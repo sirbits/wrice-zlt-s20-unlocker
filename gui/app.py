@@ -28,8 +28,10 @@ from zlts20 import devices  # noqa: E402
 WEB = Path(__file__).resolve().parent / "web"
 HOST = os.environ.get("ZLT_HOST", "192.168.1.1")
 
-# MyExe VPN geometry: total 386 wide = main + GAP + rail; 311 tall.
-MAIN_W, RAIL_W, GAP, H = 346, 38, 2, 311
+# MyExe VPN geometry: 386 wide = main(346) + GAP(2) + rail(38); 235 tall
+# (= W0_H). At H=235 the rail's 6 flex buttons + 6px gaps are ~34px each,
+# matching MyExe VPN's 34px (H) buttons exactly.
+MAIN_W, RAIL_W, GAP, H = 346, 38, 2, 235
 CLAY = "#fdfaf7"
 
 
