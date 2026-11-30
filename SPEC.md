@@ -14,10 +14,23 @@ only, no co-author. No em dash.
 - amt [done, read-only+guarded]: engineering MODE (not AT); switch disabled.
 - cli [done]: ping/identify/info/dump/get/amt/usb.
 - gui [in progress]: see below.
-- firmware dump, TR-069 ACS, shell injection [todo].
+- shell [done]: enable daemons via goformId=TZ_CMD_SECURE_LOGIN (telnetdEnable/
+  dropbearEnable/adbEnable). Reliable path = flag + REBOOT_DEVICE (boot init
+  starts telnetd deterministically). Fallback = AT injection via send_at_tools
+  (url=<AT cmd>); unreliable, exact AT string needs a USB capture, not shipped.
+- tr069 [done]: app hosts a real CWMP ACS (zlts20/acs.py): Inform/InformResponse,
+  GetParameterValues/SetParameterValues round-trip. NOTE this firmware exposes
+  NO tr069 write goform, so the router's ACS URL cannot be set via web API here;
+  the ACS still serves any CPE pointed at it.
+- firmware dump [done]: over an open shell, parse /proc/mtd, stream partitions
+  out as base64 (zlts20/firmware.py).
+- mgmt server [done]: gui/server.py hosts shell terminal + ACS console in the
+  user's browser (127.0.0.1) since they don't fit the 386px window; /cwmp binds
+  0.0.0.0 so a CPE can reach it.
 
-## Detection: two paths
-WiFi/HTTP (192.168.1.1) + USB (serial/diag). Both feed one DeviceInfo.
+## Detection: three paths
+WiFi/HTTP (192.168.1.1), LAN/HTTP (Ethernet, same web API), USB (serial/diag).
+All three feed one DeviceInfo.
 
 ## Login
 Auto-login default admin once (lockout-safe). Password is NOT always admin and

@@ -30,8 +30,10 @@
   :root[data-theme="dark"] body{background:linear-gradient(160deg,#242019,#1e1a18)}
 
   /* ---- left: main display column ---- */
+  /* 8px matches the window frame's Win11 DWM rounded corner (set in app.py),
+     so the outer frame and the inner panel share one radius. */
   .main{
-    background:var(--paper); border:1px solid var(--line); border-radius:12px;
+    background:var(--paper); border:1px solid var(--line); border-radius:8px;
     display:flex; flex-direction:column; overflow:hidden;
   }
   .hdr{
@@ -83,7 +85,7 @@
   .login{
     position:absolute; inset:0; z-index:5; display:none;
     flex-direction:column; justify-content:center; gap:9px;
-    padding:14px 15px; border-radius:12px;
+    padding:14px 15px; border-radius:8px;
     background:linear-gradient(160deg,var(--paper),var(--bg2));
   }
   .login.show{display:flex}

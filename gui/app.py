@@ -53,6 +53,7 @@ class Api:
         self._tried_default = False            # default 'admin' attempted once
         self._locked = False                   # router reports login lockout
         self._lock = threading.Lock()
+        self._server = None                    # lazy local management server
 
     def bind(self, window) -> None:
         self._win = window
@@ -92,6 +93,11 @@ class Api:
 
     def close(self) -> None:
         try:
+            if self._server:
+                self._server.stop()
+        except Exception:
+            pass
+        try:
             self._win.destroy()
         except Exception:
             os._exit(0)
@@ -124,16 +130,32 @@ class Api:
             self._alert(f"Export failed: {e}")
 
     def open_shell(self) -> None:
-        self._alert(
-            "Shell access (busybox/telnet injection) is opt-in and not enabled "
-            "in this build. It will be added behind an explicit guard."
-        )
+        self._open_mgmt("/shell")
 
     def tr069(self) -> None:
-        self._alert(
-            "TR-069 / ACS management is not enabled in this build. It will read "
-            "the device's CWMP/ACS config and let you point it at your own ACS."
-        )
+        self._open_mgmt("/tr069")
+
+    def _open_mgmt(self, path: str) -> None:
+        """Start the local management server (once) and open it in the browser.
+
+        The shell terminal and the ACS console do not fit a 386px window, so
+        they live in the user's own browser, served from 127.0.0.1.
+        """
+        import webbrowser
+        try:
+            url = self._ensure_server()
+            webbrowser.open(url + path)
+            self._alert("Opened " + url + path + " in your browser.")
+        except Exception as e:  # noqa: BLE001
+            self._alert(f"Could not start management server: {e}")
+
+    def _ensure_server(self) -> str:
+        if self._server is None:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from server import MgmtServer  # noqa: E402
+            self._server = MgmtServer(HOST, self._pw)
+            self._server.start()
+        return self._server.url
 
     # -- data --------------------------------------------------------------
 

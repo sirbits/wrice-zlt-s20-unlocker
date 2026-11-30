@@ -1,0 +1,338 @@
+"""Shell access to the device: enable the on-box daemons, then connect.
+
+Two layers, matching what the router's own web UI does and then going past it:
+
+* :func:`read_secure` / :func:`set_secure` drive ``goformId=TZ_CMD_SECURE_LOGIN``
+  with the ``telnetdEnable`` / ``dropbearEnable`` / ``adbEnable`` fields. This is
+  exactly what service.js does (getSysService / setSysService); it is the
+  fallback and the only switch the firmware exposes.
+* :func:`enable_shell` adds what the UI does not: after flipping the flag it
+  probes the TCP port, and if the daemon did not come up it reports
+  ``needs_reboot`` so the caller can offer a reboot (the init script that
+  starts telnetd reads the flag at boot on some builds).
+
+:class:`TelnetShell` is a tiny raw-socket telnet client (no telnetlib; that is
+removed in 3.13). It refuses all IAC negotiation, walks past an optional
+``login:`` prompt, then runs commands and returns their output. SSH uses
+paramiko only when it is installed.
+"""
+
+from __future__ import annotations
+
+import socket
+import time
+from typing import Dict, Optional
+
+from .client import ZltClient
+
+SECURE_GOFORM = "TZ_CMD_SECURE_LOGIN"
+TELNET_PORT = 23
+SSH_PORT = 22
+ADB_PORT = 5555
+
+
+# -- device daemon switches (the service.js path) --------------------------
+
+def read_secure(client: ZltClient) -> Dict[str, bool]:
+    """Current telnet/ssh/adb daemon flags (cmd group getSysService uses)."""
+    d = client.get("telnetd_enable", "dropbear_enable", "adbd_enable", multi=True)
+    if not isinstance(d, dict):
+        d = {}
+    yn = lambda k: str(d.get(k, "")).strip().lower() == "y"  # noqa: E731
+    return {"telnet": yn("telnetd_enable"),
+            "ssh": yn("dropbear_enable"),
+            "adb": yn("adbd_enable")}
+
+
+def set_secure(
+    client: ZltClient,
+    *,
+    telnet: Optional[bool] = None,
+    ssh: Optional[bool] = None,
+    adb: Optional[bool] = None,
+) -> Dict:
+    """Write the daemon flags. Unspecified axes keep their current value.
+
+    Mirrors setSysService: goformId=TZ_CMD_SECURE_LOGIN with telnetdEnable /
+    dropbearEnable / adbEnable set to 'y'/'n'.
+    """
+    cur = read_secure(client)
+    want = {
+        "telnet": cur["telnet"] if telnet is None else telnet,
+        "ssh": cur["ssh"] if ssh is None else ssh,
+        "adb": cur["adb"] if adb is None else adb,
+    }
+    yn = lambda b: "y" if b else "n"  # noqa: E731
+    return client.post(
+        SECURE_GOFORM,
+        telnetdEnable=yn(want["telnet"]),
+        dropbearEnable=yn(want["ssh"]),
+        adbEnable=yn(want["adb"]),
+    )
+
+
+def probe_port(host: str, port: int, timeout: float = 2.0) -> bool:
+    try:
+        s = socket.create_connection((host, port), timeout=timeout)
+        s.close()
+        return True
+    except OSError:
+        return False
+
+
+def enable_shell(
+    client: ZltClient,
+    host: str,
+    *,
+    ssh: bool = False,
+    wait: float = 8.0,
+) -> Dict:
+    """Enable telnet (and optionally SSH), then wait for the port to open.
+
+    Returns a status dict::
+
+        {"flagged": bool,       # the goform write succeeded
+         "telnet_open": bool,   # port 23 reachable now
+         "ssh_open": bool,      # port 22 reachable now
+         "needs_reboot": bool,  # flagged but no port came up -> offer reboot
+         "transport": "telnet"|"ssh"|None,
+         "error": str}
+    """
+    out = {"flagged": False, "telnet_open": False, "ssh_open": False,
+           "needs_reboot": False, "transport": None, "error": ""}
+    try:
+        set_secure(client, telnet=True, ssh=True if ssh else None)
+        out["flagged"] = True
+    except Exception as e:  # noqa: BLE001
+        out["error"] = f"enable failed: {e}"
+        return out
+
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        if not out["telnet_open"] and probe_port(host, TELNET_PORT):
+            out["telnet_open"] = True
+        if ssh and not out["ssh_open"] and probe_port(host, SSH_PORT):
+            out["ssh_open"] = True
+        if out["telnet_open"] or (ssh and out["ssh_open"]):
+            break
+        time.sleep(1.0)
+
+    if out["ssh_open"]:
+        out["transport"] = "ssh"
+    elif out["telnet_open"]:
+        out["transport"] = "telnet"
+    else:
+        out["needs_reboot"] = True
+    return out
+
+
+def reboot(client: ZltClient) -> Dict:
+    """goformId=REBOOT_DEVICE - needed when a flagged daemon only starts at boot."""
+    return client.post("REBOOT_DEVICE")
+
+
+def inject_at(client: ZltClient, at_command: str) -> Dict:
+    """The injection channel: goformId=send_at_tools, url=<AT command>.
+
+    This is the FALLBACK, not the primary path. Field engineers start telnetd
+    live by pushing an engineering AT command through this passthrough, which
+    avoids a reboot but races the firmware and is not reliable - which is why
+    the reliable path above (flag + reboot) is preferred.
+
+    The exact AT string that starts the shell is firmware-specific and is not
+    statically recoverable from the web UI; per SPEC it needs a USB capture of
+    the vendor tool. So this takes the command as an argument rather than
+    guessing one and firing it at the modem.
+    """
+    if not at_command or not at_command.strip():
+        raise ValueError("no AT command given (needs a USB capture; see SPEC)")
+    return client.post("send_at_tools", url=at_command.strip())
+
+
+def inject_start(client: ZltClient, host: str, at_command: str, *,
+                 want_ssh: bool = False, wait: float = 8.0) -> Dict:
+    """Fallback live-enable: set the flag, inject the AT start command, probe."""
+    out = {"telnet_open": False, "ssh_open": False, "transport": None, "error": ""}
+    try:
+        set_secure(client, telnet=True, ssh=True if want_ssh else None)
+        inject_at(client, at_command)
+    except Exception as e:  # noqa: BLE001
+        out["error"] = f"inject failed: {e}"
+        return out
+    import time as _t
+    deadline = _t.time() + wait
+    while _t.time() < deadline:
+        if probe_port(host, TELNET_PORT):
+            out["telnet_open"] = True
+        if want_ssh and probe_port(host, SSH_PORT):
+            out["ssh_open"] = True
+        if out["telnet_open"] or out["ssh_open"]:
+            break
+        _t.sleep(1)
+    out["transport"] = ("ssh" if out["ssh_open"] else
+                        "telnet" if out["telnet_open"] else None)
+    if not out["transport"]:
+        out["error"] = "injection did not bring the daemon up (expected; use reboot)"
+    return out
+
+
+def reboot_apply(client: ZltClient, host: str, *, want_ssh: bool = False,
+                 wait: float = 150.0) -> Dict:
+    """The reliable, no-injection enable path.
+
+    Engineers start telnetd *live* by injecting into a command path; that races
+    the firmware and is flaky. Instead we set the persisted flag the official
+    way (TZ_CMD_SECURE_LOGIN) and reboot: the boot init reads the flag and
+    starts the daemon deterministically every time. We then wait for the port.
+
+    Returns {"telnet_open","ssh_open","transport","error"}.
+    """
+    out = {"telnet_open": False, "ssh_open": False, "transport": None, "error": ""}
+    try:
+        set_secure(client, telnet=True, ssh=True if want_ssh else None)
+        reboot(client)
+    except Exception as e:  # noqa: BLE001
+        out["error"] = f"reboot failed: {e}"
+        return out
+    import time as _t
+    _t.sleep(25)  # device is going down; don't hammer it
+    deadline = _t.time() + wait
+    while _t.time() < deadline:
+        if probe_port(host, TELNET_PORT, timeout=2):
+            out["telnet_open"] = True
+        if want_ssh and probe_port(host, SSH_PORT, timeout=2):
+            out["ssh_open"] = True
+        if out["telnet_open"] or out["ssh_open"]:
+            break
+        _t.sleep(4)
+    out["transport"] = ("ssh" if out["ssh_open"] else
+                        "telnet" if out["telnet_open"] else None)
+    if not out["transport"]:
+        out["error"] = "daemon still not listening after reboot"
+    return out
+
+
+# -- telnet transport ------------------------------------------------------
+
+_IAC, _DONT, _DO, _WONT, _WILL, _SB, _SE = 255, 254, 253, 252, 251, 250, 240
+
+
+class TelnetShell:
+    """Minimal line-oriented telnet shell. Refuses all option negotiation."""
+
+    def __init__(self, host: str, port: int = TELNET_PORT, timeout: float = 6.0):
+        self.host, self.port, self.timeout = host, port, timeout
+        self.sock: Optional[socket.socket] = None
+
+    def connect(self, username: str = "root", password: str = "") -> str:
+        self.sock = socket.create_connection((self.host, self.port), self.timeout)
+        self.sock.settimeout(self.timeout)
+        banner = self._read(1.5)
+        low = banner.lower()
+        if "login:" in low or "username:" in low:
+            self._write(username + "\n")
+            time.sleep(0.3)
+            p = self._read(1.5)
+            if "password:" in p.lower():
+                self._write(password + "\n")
+                time.sleep(0.4)
+                banner = self._read(1.5)
+            else:
+                banner = p
+        return banner
+
+    def exec(self, cmd: str, settle: float = 0.6) -> str:
+        """Run one command; return everything printed until the stream idles."""
+        if not self.sock:
+            raise RuntimeError("not connected")
+        self._write(cmd.rstrip("\n") + "\n")
+        time.sleep(settle)
+        return self._read(1.2)
+
+    def close(self) -> None:
+        try:
+            if self.sock:
+                self.sock.close()
+        finally:
+            self.sock = None
+
+    # -- internals --
+    def _write(self, s: str) -> None:
+        assert self.sock
+        self.sock.sendall(s.encode("utf-8", "replace"))
+
+    def _read(self, idle: float) -> str:
+        """Read until no new bytes arrive for `idle` seconds; strip IAC."""
+        assert self.sock
+        self.sock.settimeout(idle)
+        chunks = bytearray()
+        while True:
+            try:
+                b = self.sock.recv(4096)
+            except socket.timeout:
+                break
+            if not b:
+                break
+            chunks += b
+        return self._strip_iac(chunks)
+
+    def _strip_iac(self, data: bytearray) -> str:
+        out, i, n = bytearray(), 0, len(data)
+        while i < n:
+            c = data[i]
+            if c == _IAC and i + 1 < n:
+                cmd = data[i + 1]
+                if cmd in (_DO, _DONT, _WILL, _WONT) and i + 2 < n:
+                    # Refuse everything: DO->WONT, WILL->DONT.
+                    opt = data[i + 2]
+                    resp = _WONT if cmd in (_DO, _DONT) else _DONT
+                    try:
+                        self.sock.sendall(bytes([_IAC, resp, opt]))  # type: ignore
+                    except OSError:
+                        pass
+                    i += 3
+                    continue
+                if cmd == _SB:  # subnegotiation: skip to IAC SE
+                    j = data.find(bytes([_IAC, _SE]), i)
+                    i = (j + 2) if j >= 0 else n
+                    continue
+                i += 2
+                continue
+            out.append(c)
+            i += 1
+        return out.decode("utf-8", "replace")
+
+
+def open_shell(host: str, transport: str = "telnet", *, password: str = "",
+               username: str = "root"):
+    """Factory: return a connected shell object for telnet or ssh.
+
+    SSH needs paramiko (optional). Telnet needs nothing. Raises on failure.
+    """
+    if transport == "ssh":
+        import paramiko  # optional dependency
+        cli = paramiko.SSHClient()
+        cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        cli.connect(host, port=SSH_PORT, username=username, password=password,
+                    timeout=6, allow_agent=False, look_for_keys=False)
+        return _ParamikoShell(cli)
+    t = TelnetShell(host)
+    t.connect(username=username, password=password)
+    return t
+
+
+class _ParamikoShell:
+    """exec_command wrapper so SSH and telnet share one interface."""
+
+    def __init__(self, cli):
+        self.cli = cli
+
+    def exec(self, cmd: str, settle: float = 0.0) -> str:
+        _in, out, err = self.cli.exec_command(cmd, timeout=8)
+        return (out.read() + err.read()).decode("utf-8", "replace")
+
+    def close(self) -> None:
+        try:
+            self.cli.close()
+        except Exception:  # noqa: BLE001
+            pass
