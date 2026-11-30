@@ -36,6 +36,7 @@ from zlts20 import acs as acsmod
 
 HOST_BIND = "127.0.0.1"
 PUSH_DIR = Path(__file__).resolve().parent / "push-files"
+RECV_DIR = PUSH_DIR / "received"  # files the device uploads to us land here
 VENDOR_DIR = Path(__file__).resolve().parent / "web" / "vendor"
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 # Connection-request creds our ACS sets when it points a device, so the CR
@@ -445,13 +446,24 @@ _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
 <datalist id="paramlist"></datalist><datalist id="vallist"></datalist>
 <div id="q" class="sub" style="margin-top:8px"></div></div>
 
-<div class="card"><h3>Push a file (Download RPC)</h3>
+<div class="card"><h3>Files &mdash; device &harr; ACS</h3>
+<div class="grid">
+<div><div class="sub" style="margin:0 0 7px"><b style="color:var(--ink)">Send to device</b> (Download)</div>
 <div class="row"><select id="pf"></select>
-<select id="ft"><option value="1 Firmware Upgrade Image">1 Firmware Upgrade Image</option>
-<option value="3 Vendor Configuration File">3 Vendor Configuration File</option>
-<option value="2 Web Content">2 Web Content</option></select>
-<button onclick="pushFile()">Queue Download</button></div>
-<div id="pfst" class="sub" style="margin-top:6px"></div></div>
+<select id="ft"><option value="1 Firmware Upgrade Image">Firmware (flashes)</option>
+<option value="3 Vendor Configuration File">Vendor config (applies)</option>
+<option value="2 Web Content">Web content</option></select>
+<button class="pri" onclick="pushFile()">Send</button></div>
+<div id="pfst" class="sub" style="margin-top:6px"></div>
+<div class="sub" style="margin-top:4px">From <code>gui/push-files/</code>. Destination is set by the file type - TR-069 has no arbitrary paths (use Shell for that).</div></div>
+<div><div class="sub" style="margin:0 0 7px"><b style="color:var(--ink)">Get from device</b> (Upload)</div>
+<div class="row"><select id="upft"><option value="1 Vendor Configuration File">Vendor config</option>
+<option value="2 Vendor Log File">Vendor log</option></select>
+<input id="upname" placeholder="save as (optional)" style="min-width:140px">
+<button class="pri" onclick="getFromDevice()">Request</button></div>
+<div id="upst" class="sub" style="margin-top:6px"></div></div>
+</div>
+<div id="recvlist" class="sub" style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px"></div></div>
 </div>
 <script>
 var PARAMS={},CRURL='';
@@ -533,13 +545,21 @@ async function refresh(){var d=await (await fetch('/api/tr069/state')).json();
   PARAMS=d.params||{};fillDatalist();renderParams();
   document.getElementById('q').innerHTML=d.pending.length?('Pending: '+d.pending.map(p=>'<code>'+p.op+(p.detail?' '+esc(p.detail):'')+'</code>').join(' ')):'No pending operations.';
   var r=d.results.slice().reverse().map(function(x){return '<div class="'+(x.ok?'ok':'bad')+'">'+esc(x.rpc)+' &mdash; '+esc(x.detail)+'</div>';}).join('');
-  document.getElementById('results').innerHTML=r||'<span class=mut>no operations yet</span>';}
+  document.getElementById('results').innerHTML=r||'<span class=mut>no operations yet</span>';
+  loadRecv();}
 async function loadFiles(){var d=await (await fetch('/api/tr069/files',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
   var s=d.files.map(f=>'<option value="'+esc(f.name)+'">'+esc(f.name)+' ('+(f.size/1024).toFixed(0)+' KB)</option>').join('');
   document.getElementById('pf').innerHTML=s||'<option value="">(drop files in gui/push-files/)</option>';}
 async function pushFile(){var f=document.getElementById('pf').value;if(!f){document.getElementById('pfst').textContent='no file selected';return;}
   var d=await post('/api/tr069/download',{file:f,file_type:document.getElementById('ft').value});
-  document.getElementById('pfst').textContent=d.ok?('queued Download of '+d.url):'failed';refresh();}
+  document.getElementById('pfst').innerHTML=d.ok?(' <span class=ok>queued - device will fetch '+esc(f)+'</span>'):' <span class=bad>failed</span>';refresh();}
+async function getFromDevice(){var s=document.getElementById('upst');s.innerHTML=' requesting...';
+  var d=await post('/api/tr069/upload',{file:document.getElementById('upname').value.trim(),file_type:document.getElementById('upft').value});
+  if(d.ok){s.innerHTML=' <span class=ok>queued - device will send <code>'+esc(d.name)+'</code> to this ACS (it must be connected)</span>';refresh();setTimeout(loadRecv,2500);}
+  else s.innerHTML=' <span class=bad>'+esc(d.error||'failed')+'</span>';}
+async function loadRecv(){try{var d=await (await fetch('/api/tr069/received')).json();var e=document.getElementById('recvlist');
+  if(!d.files||!d.files.length){e.innerHTML='<span class=mut>No files received from the device yet.</span>';return;}
+  e.innerHTML='<b style="color:var(--ink)">Received from device:</b> '+d.files.map(function(f){return '<a href="/received/'+encodeURIComponent(f.name)+'">'+esc(f.name)+'</a> ('+(f.size/1024).toFixed(1)+' KB)';}).join(' &middot; ');}catch(e){}}
 var WSOK=false;
 function connectWS(){try{
   var ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws/tr069');
@@ -548,7 +568,7 @@ function connectWS(){try{
   ws.onclose=function(){WSOK=false;setTimeout(connectWS,3000);};
   ws.onerror=function(){try{ws.close();}catch(e){}};
 }catch(e){WSOK=false;}}
-opChange();refresh();loadFiles();loadDevCfg();connectWS();
+opChange();refresh();loadFiles();loadDevCfg();loadRecv();connectWS();
 setInterval(function(){if(!WSOK)refresh();},4000);  // poll only if WS is down
 </script>"""
 
@@ -599,6 +619,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self.state.acs.state(self._acs_url()))
         elif p.startswith("/files/"):
             self._serve_push_file(p[len("/files/"):])
+        elif p.startswith("/received/"):
+            self._serve_received(p[len("/received/"):])
+        elif p == "/api/tr069/received":
+            self._json({"files": self._received_files()})
         else:
             self._send(404, b"not found")
 
@@ -772,10 +796,18 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(200, fp.read_bytes(), "application/octet-stream")
 
     # -- POST --
+    def do_PUT(self):
+        p = self.path.split("?", 1)[0]
+        if p.startswith("/upload/"):
+            return self._recv_upload(p[len("/upload/"):])
+        self._send(404, b"not found")
+
     def do_POST(self):
         p = self.path.split("?", 1)[0]
         if p == "/cwmp":
             return self._handle_cwmp()
+        if p.startswith("/upload/"):  # some CPEs POST the Upload body
+            return self._recv_upload(p[len("/upload/"):])
         b = self._body()
         if p == "/api/login":
             self.state.password = b.get("password", "") or ""
@@ -824,6 +856,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._tr069_devcfg())
         elif p == "/api/tr069/download":
             self._json(self._tr069_download(b))
+        elif p == "/api/tr069/upload":
+            self._json(self._tr069_upload(b))
         elif p == "/api/tr069/files":
             self._json({"files": self._push_files()})
         else:
@@ -929,10 +963,26 @@ class _Handler(BaseHTTPRequestHandler):
             return {"ok": False, "error": "no ConnectionRequestURL yet (wait for an Inform)"}
         return a.connection_request(cr, b.get("username", ""), b.get("password", ""))
 
+    def _lan_ip(self):
+        """The PC's own LAN address on the device's subnet - what the CPE can
+        reach (the browser's 127.0.0.1 Host is useless to the device)."""
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect((self.state.device_host, 9))
+            ip = s.getsockname()[0]
+            s.close()
+            return ip
+        except OSError:
+            return HOST_BIND
+
+    def _file_base(self):
+        return "%s:%d" % (self._lan_ip(), self.server.server_address[1])
+
     def _tr069_download(self, b):
+        """Send a file TO the device (Download RPC). The device fetches it from
+        this ACS; the destination on the device is set by FileType, not a path."""
         name = os.path.basename(b.get("file", ""))
-        host = self.headers.get("Host") or ("%s:%d" % (HOST_BIND, self.server.server_address[1]))
-        url = b.get("url", "") or (("http://%s/files/%s" % (host, name)) if name else "")
+        url = b.get("url", "") or (("http://%s/files/%s" % (self._file_base(), name)) if name else "")
         size = 0
         fp = PUSH_DIR / name if name else None
         if fp and fp.is_file():
@@ -940,6 +990,46 @@ class _Handler(BaseHTTPRequestHandler):
         self.state.acs.queue_download(url, file_type=b.get("file_type", "1 Firmware Upgrade Image"),
                                       target=name, size=size)
         return {"ok": bool(url), "url": url, "size": size}
+
+    def _tr069_upload(self, b):
+        """Get a file FROM the device (Upload RPC). We tell the device to PUT its
+        file to a URL on this ACS; _recv_upload saves it under RECV_DIR."""
+        name = os.path.basename(b.get("file", "") or "") or ("upload_%d.bin" % int(time.time()))
+        url = "http://%s/upload/%s" % (self._file_base(), name)
+        self.state.acs.queue_upload(url, file_type=b.get("file_type", "1 Vendor Configuration File"))
+        return {"ok": True, "url": url, "name": name}
+
+    def _recv_upload(self, name):
+        safe = os.path.basename(name) or "upload.bin"
+        n = int(self.headers.get("Content-Length", 0) or 0)
+        data = self.rfile.read(n) if n else b""
+        try:
+            RECV_DIR.mkdir(parents=True, exist_ok=True)
+            (RECV_DIR / safe).write_bytes(data)
+        except OSError as e:  # noqa: BLE001
+            return self._send(500, str(e).encode())
+        self._send(200, b"OK")
+
+    def _received_files(self):
+        try:
+            RECV_DIR.mkdir(parents=True, exist_ok=True)
+            return [{"name": f.name, "size": f.stat().st_size}
+                    for f in sorted(RECV_DIR.iterdir()) if f.is_file()]
+        except OSError:
+            return []
+
+    def _serve_received(self, name):
+        safe = os.path.basename(name)
+        fp = RECV_DIR / safe
+        if not safe or not fp.is_file():
+            return self._send(404, b"no such file")
+        data = fp.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", 'attachment; filename="%s"' % safe)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     # -- device controls (web-API goforms, NO injection) ------------------
     @staticmethod
