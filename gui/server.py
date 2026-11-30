@@ -86,8 +86,8 @@ def _page(title: str, body: str) -> bytes:
                on("069" in title or "ACS" in title)))
     html = ('<!doctype html><html><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>%s</title>%s</head><body>%s<main class="main">%s</main></body></html>'
-            % (title, _CSS, side, body))
+            '<title>%s</title>%s</head><body>%s<main class="main">%s</main>%s</body></html>'
+            % (title, _CSS, side, body, _PERSIST))
     return html.encode("utf-8")
 
 
@@ -209,23 +209,23 @@ border-left:2px solid transparent}
 .side-foot{margin-top:auto;font:11px var(--mono);color:var(--muted);padding:0 12px}
 .main{flex:1;min-width:0;height:100vh;overflow:auto}
 .wrap{max-width:1080px;margin:0;padding:6px 36px 72px}
-h1{font:700 22px/1.2 var(--sans);margin:22px 0 18px;color:var(--ink2);letter-spacing:-.4px}
-h3{font:600 11px var(--sans);margin:0 0 14px;color:var(--muted);text-transform:uppercase;letter-spacing:1.2px}
-.sub{color:var(--muted);margin:0 0 14px;font-size:13px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px;margin:14px 0;box-shadow:0 1px 2px rgba(80,55,35,.04)}
+h1{font:700 21px/1.2 var(--sans);margin:18px 0 14px;color:var(--ink2);letter-spacing:-.4px}
+h3{font:600 11px var(--sans);margin:0 0 12px;color:var(--muted);text-transform:uppercase;letter-spacing:1.2px}
+.sub{color:var(--muted);margin:0 0 12px;font-size:13px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:11px 0;box-shadow:0 1px 2px rgba(80,55,35,.04)}
 .card.pad0{padding:0}
-.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:11px}
 @media(max-width:720px){.grid{grid-template-columns:1fr}}
 a.btn,button,input,select,textarea{font:inherit}
 button,a.btn{background:var(--panel);color:var(--ink);border:1px solid var(--line2);border-radius:8px;
-padding:8px 15px;cursor:pointer;text-decoration:none;display:inline-block;font-weight:600;font-size:13px;transition:.12s}
+padding:7px 14px;cursor:pointer;text-decoration:none;display:inline-block;font-weight:600;font-size:13px;transition:.12s}
 button:hover,a.btn:hover{background:var(--panel2);border-color:var(--muted)}
 button.pri{background:var(--accent);border-color:var(--accent);color:#fff}
 button.pri:hover{background:var(--accent2);border-color:var(--accent2)}
 button.danger{color:var(--bad);border-color:#e7c3ba}button.danger:hover{background:#fbeee9}
 button:disabled{opacity:.4;cursor:default}
-input,select,textarea{border:1px solid var(--line2);border-radius:8px;padding:8px 11px;background:var(--panel);color:var(--ink);font-size:13px}
+input,select,textarea{border:1px solid var(--line2);border-radius:8px;padding:7px 11px;background:var(--panel);color:var(--ink);font-size:13px}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accentdim)}
 input{min-width:150px}input::placeholder,textarea::placeholder{color:#b1a596}
 label{font-size:11px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.6px}
@@ -245,29 +245,62 @@ details summary{color:var(--muted);cursor:pointer;font-size:12px}
 .pill{display:inline-block;font:600 11px var(--sans);padding:3px 10px;border-radius:999px;border:1px solid var(--line2);color:var(--muted);background:var(--panel2)}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#d9ccbd}::-webkit-scrollbar-track{background:transparent}
 /* uniform control height for EVERY button/input/select across all views */
-button,a.btn,input:not([type=checkbox]):not([type=radio]),select{height:36px;line-height:1}
+button,a.btn,input:not([type=checkbox]):not([type=radio]),select{height:34px;line-height:1}
 button,a.btn{display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
 input[type=file]{padding:6px 10px}
 .stoolbar{align-items:center}
 /* professional form + section system (device-agnostic; no hardcoded content) */
 .cardhead{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;
-padding-bottom:13px;margin-bottom:18px;border-bottom:1px solid var(--line)}
+padding-bottom:11px;margin-bottom:15px;border-bottom:1px solid var(--line)}
 .cardhead h3,.card>h3:first-child{margin:0}
-.card>h3:first-child{padding-bottom:13px;margin-bottom:18px;border-bottom:1px solid var(--line)}
-.field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.card>h3:first-child{padding-bottom:11px;margin-bottom:15px;border-bottom:1px solid var(--line)}
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
 .field>label{font-size:10px}
 .field>input,.field>select,.field>textarea{width:100%;min-width:0}
-.fgrid{display:grid;gap:14px 16px;align-items:end}
+.fgrid{display:grid;gap:11px 14px;align-items:end}
 .fgrid.c2{grid-template-columns:1fr 1fr}
 .fgrid.c3{grid-template-columns:1fr 1fr 1fr}
 .fgrid .full{grid-column:1/-1}
 @media(max-width:760px){.fgrid.c2,.fgrid.c3{grid-template-columns:1fr}}
-.subpanel{background:var(--panel2);border:1px solid var(--line);padding:18px}
-.subpanel>.ph{font:700 10px var(--sans);text-transform:uppercase;letter-spacing:.9px;color:var(--ink2);margin:0 0 14px}
+.subpanel{background:var(--panel2);border:1px solid var(--line);padding:16px}
+.subpanel>.ph{font:700 10px var(--sans);text-transform:uppercase;letter-spacing:.9px;color:var(--ink2);margin:0 0 12px}
 .hint{color:var(--muted);font-size:12px;line-height:1.5}
 /* web console = square corners (app window stays rounded; that is separate) */
 .card,button,a.btn,input,select,textarea,.tag,.pill,pre,#term,code,.kbd,.topbar nav a,#term canvas,.subpanel{border-radius:0 !important}
 </style>"""
+
+# Per-view persistence: each page is its own full navigation, so without this a
+# view's inputs/selections (and a few fetched result panels tagged data-keep)
+# clear on return. Saved per pathname in localStorage; passwords are excluded.
+_PERSIST = r"""<script>
+(function(){
+ var K='wrice:'+location.pathname+':',S;
+ try{S=window.localStorage;}catch(e){return;}
+ if(!S)return;
+ function each(fn){try{document.querySelectorAll('[id]').forEach(fn);}catch(e){}}
+ function save(){each(function(el){
+   var t=el.tagName;
+   if((t==='INPUT'||t==='SELECT'||t==='TEXTAREA')&&el.type!=='file'&&el.type!=='password'){
+     if(el.type==='checkbox'||el.type==='radio')S.setItem(K+'v:'+el.id,el.checked?'1':'0');
+     else S.setItem(K+'v:'+el.id,el.value);
+   }
+   if(el.hasAttribute('data-keep'))S.setItem(K+'h:'+el.id,el.innerHTML);
+ });}
+ function restore(){each(function(el){
+   if(el.hasAttribute('data-keep')){var h=S.getItem(K+'h:'+el.id);if(h!=null)el.innerHTML=h;}
+   var v=S.getItem(K+'v:'+el.id);if(v==null)return;var t=el.tagName;
+   try{
+     if(t==='INPUT'&&(el.type==='checkbox'||el.type==='radio'))el.checked=(v==='1');
+     else if((t==='INPUT'&&el.type!=='file'&&el.type!=='password')||t==='SELECT'||t==='TEXTAREA')el.value=v;
+   }catch(e){}
+ });}
+ restore();
+ document.addEventListener('input',save,true);
+ document.addEventListener('change',save,true);
+ window.addEventListener('beforeunload',save);
+ setInterval(save,2000);
+})();
+</script>"""
 
 _LANDING = r"""<div class="wrap"><h1>Console</h1><div class="grid"><a class="card" href="/device" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device controls</h3><div style="font-weight:600;color:var(--ink)">APN, network mode, operator, band, antenna</div></a><a class="card" href="/shell" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device shell</h3><div style="font-weight:600;color:var(--ink)">Root terminal (telnet / SSH)</div></a><a class="card" href="/firmware" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Firmware</h3><div style="font-weight:600;color:var(--ink)">Partitions, dump to Desktop</div></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">TR-069 / ACS</h3><div style="font-weight:600;color:var(--ink)">CWMP ACS, point device</div></a></div></div>"""
 
@@ -278,7 +311,7 @@ _DEVICE = r"""<div class="wrap">
 <button class="pri" onclick="loadStatus()">Refresh</button></div></div>
 
 <div class="card pad0" style="padding:0">
-<table id="stat"><tr><td class="hint" style="padding:16px">Press Refresh to read the device.</td></tr></table></div>
+<table id="stat" data-keep><tr><td class="hint" style="padding:16px">Press Refresh to read the device.</td></tr></table></div>
 
 <div class="grid">
 <div class="card"><h3>APN</h3>
@@ -288,7 +321,7 @@ _DEVICE = r"""<div class="wrap">
 <div class="field"><label>Authentication</label><select id="apn_auth"><option value="0">no auth</option><option value="1">PAP</option><option value="2">CHAP</option></select></div>
 <div class="field"><label>User (optional)</label><input id="apn_user" placeholder="user"></div>
 <div class="field full"><label>Password (optional)</label><input id="apn_pass" placeholder="pass"></div></div>
-<div class="row" style="margin-top:16px"><button class="pri" onclick="setApn()">Apply APN</button><span id="apn_st" class="hint"></span></div></div>
+<div class="row" style="margin-top:12px"><button class="pri" onclick="setApn()">Apply APN</button><span id="apn_st" class="hint"></span></div></div>
 
 <div class="card"><h3>Network mode</h3>
 <div class="field"><label>Radio access</label><select id="bearer"><option value="NETWORK_auto">Auto (2G/3G/4G)</option>
@@ -297,23 +330,23 @@ _DEVICE = r"""<div class="wrap">
 <option value="Only_LTE">4G / LTE only</option>
 <option value="Only_WCDMA">3G only</option>
 <option value="Only_GSM">2G only</option></select></div>
-<div class="row" style="margin-top:16px"><button class="pri" onclick="setBearer()">Apply</button><span id="bearer_st" class="hint"></span></div></div>
+<div class="row" style="margin-top:12px"><button class="pri" onclick="setBearer()">Apply</button><span id="bearer_st" class="hint"></span></div></div>
 </div>
 
 <div class="card"><h3>Operator</h3>
 <div class="fgrid c3">
-<div class="field"><label>Operator (scan first)</label><select id="plmn"><option value="">(scan first)</option></select></div>
+<div class="field"><label>Operator (scan first)</label><select id="plmn" data-keep><option value="">(scan first)</option></select></div>
 <div class="field"><label>RAT</label><input id="rat" placeholder="7 = LTE" value="7"></div>
 <div class="field"><label>&nbsp;</label><div class="row"><button class="pri" onclick="selNet()">Select</button>
 <button onclick="scanNet()">Scan</button>
 <button onclick="diagNet()" title="read the firmware's real network-select goform from its web JS">Diagnose</button></div></div></div>
 <div class="row" style="margin-top:12px"><span id="net_st" class="hint"></span></div>
-<div id="scanres" class="hint" style="margin-top:6px"></div></div>
+<div id="scanres" class="hint" style="margin-top:6px" data-keep></div></div>
 
 <div class="grid">
 <div class="card"><h3>Band lock</h3>
 <div id="bandboxes" class="row" style="gap:10px 16px;flex-wrap:wrap"><span class="hint">loading supported bands...</span></div>
-<div class="row" style="margin-top:16px"><button class="pri" onclick="setBand()">Lock selected</button>
+<div class="row" style="margin-top:12px"><button class="pri" onclick="setBand()">Lock selected</button>
 <button onclick="clearBand()">Clear lock (all bands)</button><span id="band_st" class="hint"></span></div>
 <div id="band_res" class="hint" style="margin-top:8px"></div></div>
 
@@ -321,13 +354,13 @@ _DEVICE = r"""<div class="wrap">
 <div class="fgrid c2">
 <div class="field"><label>Antenna</label><select id="ant"><option value="0">Auto</option><option value="1">Internal</option><option value="2">External</option></select></div>
 <div class="field"><label>Tx power (optional)</label><input id="txp" placeholder="lte_txpower"></div></div>
-<div class="row" style="margin-top:16px"><button class="pri" onclick="setAnt()">Apply</button><span id="ant_st" class="hint"></span></div></div>
+<div class="row" style="margin-top:12px"><button class="pri" onclick="setAnt()">Apply</button><span id="ant_st" class="hint"></span></div></div>
 </div>
 
 <div class="card"><h3>SIM / login lock code</h3>
 <div class="fgrid c2">
 <div class="field"><label>Lock code</label><input id="lock" placeholder="lock code"></div></div>
-<div class="row" style="margin-top:16px"><button class="pri" onclick="setLock()">Set lock code</button><span id="lock_st" class="hint"></span></div></div>
+<div class="row" style="margin-top:12px"><button class="pri" onclick="setLock()">Set lock code</button><span id="lock_st" class="hint"></span></div></div>
 </div>
 <script>
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
@@ -428,7 +461,7 @@ _FIRMWARE = r"""<div class="wrap">
 <div class="row stoolbar"><button class="pri" onclick="fwList()">List partitions</button>
 <button id="btnDumpAll" onclick="fwDump('')" disabled>Dump all to Desktop</button></div></div>
 <div class="sub" style="margin:0 0 8px"><span id="fwconn" class="mut">root shell: not connected</span><span id="fwst"></span></div>
-<div class="card pad0" style="padding:0;margin-top:6px"><table id="fwtbl"><tr><td class="sub" style="padding:16px">List partitions to begin. This opens a root shell on the device (connect it in Shell first if it needs a login), reads <code>/proc/mtd</code>, and streams each partition out as base64 to your Desktop.</td></tr></table></div>
+<div class="card pad0" style="padding:0;margin-top:6px"><table id="fwtbl" data-keep><tr><td class="sub" style="padding:16px">List partitions to begin. This opens a root shell on the device (connect it in Shell first if it needs a login), reads <code>/proc/mtd</code>, and streams each partition out as base64 to your Desktop.</td></tr></table></div>
 </div>
 <script>
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
@@ -449,6 +482,12 @@ async function fwDump(dev){var s=document.getElementById('fwst');
   var d=await post('/api/fw/dump',{dev:dev});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}
   s.innerHTML=' <span class=ok>saved to Desktop: '+d.result.map(function(r){return r.error?(r.dev+' ERR'):(r.dev+' '+(r.bytes/1024).toFixed(0)+'KB');}).join(', ')+'</span>';}
 fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').textContent=d.host);
+// Opening this view should put us ready to work: auto-open the root shell if it
+// is not already up, so the user does not have to go to the Shell tab first.
+(async function(){var s=document.getElementById('fwst');s.innerHTML=' <span class=mut>connecting root shell...</span>';
+  var ok=await ensureLineShell();
+  s.innerHTML=ok?' <span class=ok>root shell ready - List partitions to begin</span>'
+    :' <span class=mut>no root shell yet - log in on the Shell tab, then it will connect here</span>';})();
 </script>"""
 
 _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
@@ -462,7 +501,7 @@ _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
 <input id="seturl" placeholder="ACS URL (blank = this ACS)"></div>
 <div class="field"><label>Connection-request user</label><input id="cru" placeholder="auto-filled"></div>
 <div class="field"><label>Connection-request password</label><input id="crp" type="password" placeholder="auto-filled"></div></div>
-<div class="row" style="margin-top:16px">
+<div class="row" style="margin-top:12px">
 <button class="pri" onclick="pointAcs()">Set ACS on device</button>
 <button onclick="connReq()">Connection Request</button>
 <span id="setst" class="hint"></span><span id="crst" class="hint"></span></div>
@@ -541,7 +580,7 @@ _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
 <div class="row" style="margin-top:14px"><button class="pri" onclick="getFromDevice()">Request</button>
 <span id="upst" class="hint"></span></div></div>
 </div>
-<div id="recvlist" class="hint" style="margin-top:16px;border-top:1px solid var(--line);padding-top:12px"></div></div>
+<div id="recvlist" class="hint" style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px"></div></div>
 </div>
 <script>
 var PARAMS={},CRURL='';
@@ -894,18 +933,39 @@ class _Handler(BaseHTTPRequestHandler):
         cli = None
         try:
             sock = socket.create_connection((host, port), timeout=8)
-            t = paramiko.Transport(sock)
-            # Old dropbear offers only legacy SHA-1 kex / host keys that modern
-            # paramiko disables; put them back in preference so negotiation works.
+            # Old dropbear offers only legacy SHA-1 kex / host keys / ciphers that
+            # modern paramiko disables by default; re-enable them before the client
+            # starts so negotiation can succeed. disabled_algorithms={} lifts the
+            # hard blocks; then prefer the legacy names, but only the ones THIS
+            # paramiko actually implements (assigning an unknown name raises and
+            # would otherwise wipe the whole attempt).
             try:
-                so = t.get_security_options()
-                legacy_kex = ("diffie-hellman-group14-sha1",
-                              "diffie-hellman-group-exchange-sha1",
-                              "diffie-hellman-group1-sha1")
-                so.kex = tuple(dict.fromkeys(legacy_kex + tuple(so.kex)))
-                so.key_types = tuple(dict.fromkeys(("ssh-rsa",) + tuple(so.key_types)))
-            except Exception:  # noqa: BLE001
-                pass
+                t = paramiko.Transport(sock, disabled_algorithms={})
+            except TypeError:  # very old paramiko: no disabled_algorithms kw
+                t = paramiko.Transport(sock)
+
+            def _prefer(attr, names):
+                # Prepend each legacy algo one at a time. paramiko's setter
+                # validates the WHOLE list and raises on any name it does not
+                # implement, wiping the attempt; doing them individually keeps
+                # whichever names this paramiko build actually supports.
+                try:
+                    so = t.get_security_options()
+                except Exception:  # noqa: BLE001
+                    return
+                for n in reversed(names):
+                    try:
+                        cur = list(getattr(so, attr))
+                        if n not in cur:
+                            setattr(so, attr, tuple([n] + cur))
+                    except Exception:  # noqa: BLE001
+                        pass
+            _prefer("kex", ["diffie-hellman-group14-sha1",
+                            "diffie-hellman-group-exchange-sha1",
+                            "diffie-hellman-group1-sha1"])
+            _prefer("key_types", ["ssh-rsa", "ssh-dss"])
+            _prefer("ciphers", ["aes128-ctr", "aes128-cbc", "3des-cbc"])
+            _prefer("digests", ["hmac-sha1", "hmac-sha2-256"])
             t.start_client(timeout=10)
             t.auth_password("root", pw)
             chan = t.open_session(timeout=8)
