@@ -270,7 +270,11 @@ _DEVICE = r"""<div class="wrap">
 
 <div class="card"><h3>Network mode</h3>
 <div class="row"><select id="bearer"><option value="NETWORK_auto">Auto (2G/3G/4G)</option>
-<option value="Only_LTE">LTE only</option><option value="Only_WCDMA">3G only</option><option value="Only_GSM">2G only</option></select>
+<option value="WCDMA_LTE">3G/4G (no 2G)</option>
+<option value="GSM_WCDMA">2G/3G (no 4G)</option>
+<option value="Only_LTE">4G / LTE only</option>
+<option value="Only_WCDMA">3G only</option>
+<option value="Only_GSM">2G only</option></select>
 <button class="pri" onclick="setBearer()">Apply</button><span id="bearer_st" class="sub" style="margin:0"></span></div></div>
 </div>
 
@@ -283,9 +287,8 @@ _DEVICE = r"""<div class="wrap">
 
 <div class="grid">
 <div class="card"><h3>Band lock</h3>
-<div class="row"><button onclick="getBand()">Read state</button>
-<input id="band_list" placeholder="LTE bands CSV (e.g. 3,7,20)" style="min-width:180px"></div>
-<div class="row" style="margin-top:8px"><button class="pri" onclick="setBand()">Lock bands</button>
+<div id="bandboxes" class="row" style="gap:8px 14px;flex-wrap:wrap"><span class="sub" style="margin:0">loading supported bands...</span></div>
+<div class="row" style="margin-top:10px"><button class="pri" onclick="setBand()">Lock selected</button>
 <button onclick="clearBand()">Clear lock (all bands)</button><span id="band_st" class="sub" style="margin:0"></span></div>
 <div id="band_res" class="sub" style="margin-top:8px"></div></div>
 
@@ -315,12 +318,19 @@ async function scanNet(){var s=document.getElementById('scanres');s.textContent=
   list.forEach(function(o){var op=document.createElement('option');op.value=o.plmn;op.textContent=o.name+' ('+o.plmn+(o.stat?(' '+o.stat):'')+')';sel.appendChild(op);});
   s.textContent=' '+list.length+' operators';}
 async function selNet(){var d=await post('/api/dev/network',{op:'select',plmn:document.getElementById('plmn').value,rat:document.getElementById('rat').value});mark('net_st',d,'selected');}
-async function getBand(){var s=document.getElementById('band_res');s.textContent=' reading...';var d=await post('/api/dev/band',{op:'get'});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}s.textContent=' '+JSON.stringify(d.result||{});}
-async function setBand(){var d=await post('/api/dev/band',{op:'set',band_list:document.getElementById('band_list').value});mark('band_st',d,'locked');}
-async function clearBand(){var d=await post('/api/dev/band',{op:'clear'});mark('band_st',d,'cleared');}
+async function loadBands(){var d=await post('/api/dev/bands',{});
+  var sup=(d.ok&&d.supported&&d.supported.length)?d.supported:[1,2,3,5,7,8,20,28,38,40,41];
+  var locked=(d.ok&&d.locked)?d.locked:[];
+  document.getElementById('bandboxes').innerHTML=sup.map(function(b){
+    return '<label style="font:600 12px var(--mono);text-transform:none;display:flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox" value="'+b+'"'+(locked.indexOf(b)>=0?' checked':'')+'> B'+b+'</label>';}).join('')
+    +(d.ok?'':' <span class=mut>(device list unavailable - common bands shown)</span>');}
+function selectedBands(){return [].slice.call(document.querySelectorAll('#bandboxes input:checked')).map(function(i){return i.value;}).join(',');}
+async function setBand(){var sel=selectedBands();if(!sel){mark('band_st',{ok:0,error:'tick at least one band'});return;}
+  var d=await post('/api/dev/band',{op:'set',band_list:sel});mark('band_st',d,'locked');}
+async function clearBand(){var d=await post('/api/dev/band',{op:'clear'});mark('band_st',d,'cleared');loadBands();}
 async function setAnt(){var d=await post('/api/dev/antenna',{only_antenna:document.getElementById('ant').value,lte_txpower:document.getElementById('txp').value});mark('ant_st',d,'applied');}
 async function setLock(){var d=await post('/api/dev/loginlock',{lock_code:document.getElementById('lock').value});mark('lock_st',d,'set');}
-loadStatus();
+loadStatus();loadBands();
 </script>"""
 
 _SHELL = r"""<div class="wrap">
@@ -950,6 +960,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._dev_network(b))
         elif p == "/api/dev/band":
             self._json(self._dev_band(b))
+        elif p == "/api/dev/bands":
+            self._json(self._dev_bands())
         elif p == "/api/dev/antenna":
             self._json(self._dev_write("antenna", b))
         elif p == "/api/dev/loginlock":
@@ -1207,6 +1219,32 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 return {"ok": False, "error": "unknown op"}
             return {"ok": self._ok(res), "result": res}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    @staticmethod
+    def _parse_bands(v):
+        """Best-effort: parse a supported/locked LTE band list. Accepts CSV
+        like '1,3,7,20' or 'B1 B3 B7', else returns []."""
+        import re
+        out = set()
+        for tok in re.split(r"[^0-9]+", str(v or "")):
+            if tok.isdigit():
+                n = int(tok)
+                if 1 <= n <= 120:
+                    out.add(n)
+        return sorted(out)
+
+    def _dev_bands(self):
+        try:
+            c = self.state.logged_client()
+            d = c.get("tz_lte_bands", "band_list", "band_state", multi=True)
+            if not isinstance(d, dict):
+                d = {}
+            return {"ok": True,
+                    "supported": self._parse_bands(d.get("tz_lte_bands", "")),
+                    "locked": self._parse_bands(d.get("band_list", "")),
+                    "state": d.get("band_state", "")}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
 
