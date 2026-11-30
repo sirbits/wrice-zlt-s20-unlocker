@@ -49,6 +49,7 @@ _CR_PASS = "zlts20"
 class _State:
     def __init__(self, device_host: str, password: Optional[str]):
         self.device_host = device_host
+        self.device_hosts = [device_host]
         self.password = password
         self.lock = threading.Lock()
         self.shell = None
@@ -80,6 +81,8 @@ def _page(title: str, body: str) -> bytes:
     def on(k):
         return ' class="on"' if k else ''
     side = ('<aside class="side"><div class="side-brand">wrice<span>ZLT S20</span></div>'
+            '<div class="side-dev"><label style="font-size:9px;color:var(--muted);letter-spacing:1px">DEVICE</label>'
+            '<select id="devsel" onchange="switchDev(this.value)" title="Target device"></select></div>'
             '<nav><a href="/device"%s>Device</a><a href="/unlock"%s>Unlock</a>'
             '<a href="/shell"%s>Shell</a><a href="/fs"%s>Files</a>'
             '<a href="/firmware"%s>Firmware</a><a href="/tr069"%s>TR-069</a></nav>'
@@ -88,8 +91,8 @@ def _page(title: str, body: str) -> bytes:
                on("files" in tl), on("firmware" in tl), on("069" in title or "ACS" in title)))
     html = ('<!doctype html><html><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>%s</title>%s</head><body>%s<main class="main">%s</main>%s</body></html>'
-            % (title, _CSS, side, body, _PERSIST))
+            '<title>%s</title>%s</head><body>%s<main class="main">%s</main>%s%s</body></html>'
+            % (title, _CSS, side, body, _PERSIST, _DEVSWITCH))
     return html.encode("utf-8")
 
 
@@ -209,6 +212,8 @@ border-left:2px solid transparent}
 .side nav a:hover{color:var(--ink);background:var(--panel2)}
 .side nav a.on{color:var(--accent2);background:var(--accentdim);border-left-color:var(--accent)}
 .side-foot{margin-top:auto;font:11px var(--mono);color:var(--muted);padding:0 12px}
+.side-dev{padding:4px 12px 12px;display:flex;flex-direction:column;gap:3px}
+.side-dev select{width:100%;height:30px;font:12px var(--mono)}
 .main{flex:1;min-width:0;height:100vh;overflow:auto}
 .wrap{max-width:1080px;margin:0;padding:6px 36px 72px}
 h1{font:700 21px/1.2 var(--sans);margin:18px 0 14px;color:var(--ink2);letter-spacing:-.4px}
@@ -301,6 +306,30 @@ _PERSIST = r"""<script>
  document.addEventListener('change',save,true);
  window.addEventListener('beforeunload',save);
  setInterval(save,2000);
+})();
+</script>"""
+
+_DEVSWITCH = r"""<script>
+(function(){
+function dot(up){return up?'● ':'○ ';}
+async function populate(){
+  try{var d=await (await fetch('/api/device/host')).json();
+    var sel=document.getElementById('devsel');if(!sel)return;
+    var o='';(d.candidates||[]).forEach(function(c){
+      var extra=(c.label&&c.label!=='current'&&c.label!=='saved')?' ('+c.label+')':'';
+      o+='<option value="'+c.ip+'"'+(c.ip===d.host?' selected':'')+'>'+dot(c.up)+c.ip+extra+'</option>';});
+    o+='<option value="__add__">+ add device by IP...</option>';
+    sel.innerHTML=o;
+  }catch(e){}
+}
+window.switchDev=async function(v){
+  if(v==='__add__'){await populate();var ip=prompt('Second device IP (USB RNDIS is usually 192.168.0.1):','192.168.0.1');
+    if(!ip)return;v=ip;}
+  try{var r=await (await fetch('/api/device/host',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({host:v})})).json();
+    if(r.ok)location.reload();else{alert(r.error||'could not switch');populate();}}catch(e){}
+};
+populate();
 })();
 </script>"""
 
@@ -945,6 +974,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"host": self.state.device_host})
         elif p == "/api/shell/methods":
             self._json(self._shell_methods())
+        elif p == "/api/device/host":
+            self._json(self._device_host_get())
         elif p == "/api/tr069/state":
             self._json(self.state.acs.state(self._acs_url()))
         elif p.startswith("/files/"):
@@ -1385,6 +1416,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._dev_write("antenna", b))
         elif p == "/api/dev/loginlock":
             self._json(self._dev_write("loginlock", b))
+        elif p == "/api/device/host":
+            self._json(self._device_host_set(b))
         elif p == "/api/fs/list":
             self._json(self._fs_list(b))
         elif p == "/api/fs/pull":
@@ -1981,6 +2014,51 @@ class _Handler(BaseHTTPRequestHandler):
                 return {"ok": True, "out": sh.exec(data)}
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": str(e)}
+
+    def _device_candidates(self):
+        """Known/likely device IPs with a live check, for the device switcher.
+
+        Supports more than one unit: the WiFi/LAN router (192.168.1.1) and a
+        second device over USB, which ZTE/Tozed RNDIS exposes at 192.168.0.1.
+        Any extra IP the user has targeted is kept via state.device_hosts.
+        """
+        cands, seen = [], set()
+
+        def add(ip, label):
+            ip = (ip or "").strip()
+            if ip and ip not in seen:
+                seen.add(ip)
+                cands.append({"ip": ip, "label": label})
+
+        add(self.state.device_host, "current")
+        add("192.168.1.1", "WiFi / LAN")
+        add("192.168.0.1", "USB (RNDIS)")
+        for ip in getattr(self.state, "device_hosts", []) or []:
+            add(ip, "saved")
+        for c in cands:
+            c["up"] = bool(shmod.probe_port(c["ip"], 80, timeout=0.5)
+                           or shmod.probe_port(c["ip"], 4719, timeout=0.5)
+                           or shmod.probe_port(c["ip"], 23, timeout=0.5))
+        return cands
+
+    def _device_host_get(self):
+        return {"ok": True, "host": self.state.device_host,
+                "candidates": self._device_candidates()}
+
+    def _device_host_set(self, b):
+        host = (b.get("host", "") or "").strip()
+        if not re.match(r"^\d{1,3}(\.\d{1,3}){3}$", host):
+            return {"ok": False, "error": "enter a valid IPv4 address"}
+        with self.state.lock:
+            self._shell_close_locked()        # drop any shell bound to the old host
+            self.state.device_host = host
+            hosts = getattr(self.state, "device_hosts", None)
+            if hosts is None:
+                hosts = self.state.device_hosts = []
+            if host not in hosts:
+                hosts.append(host)
+        return {"ok": True, "host": host, "up": bool(
+            shmod.probe_port(host, 80, timeout=0.6) or shmod.probe_port(host, 4719, timeout=0.6))}
 
     def _open_root_telnet(self):
         """Open a short-lived telnet root shell (admin/admin) for a one-off op."""
