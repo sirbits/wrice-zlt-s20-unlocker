@@ -1,9 +1,9 @@
-"""Desktop GUI for the ZLT S20 toolkit.
+"""Desktop GUI for the ZLT S20 toolkit - two detached, linked windows.
 
-A single frameless pywebview window in the MyExe VPN design language: fixed
-386x311, clay theme, custom drag, no native chrome. Column layout: a main
-display column plus a control rail (close, minimize, theme, export data, shell,
-disclaimer). Wired read-only to the zlts20 library.
+In the MyExe VPN style: separate frameless windows that move together. The main
+display window leads; the control rail docks to its right and follows it live.
+Dragging the main window (anywhere on its panel) moves both. Fixed geometry,
+clay theme. Wired read-only to the zlts20 library.
 
 Run:  python gui/app.py           (needs: pip install pywebview)
 """
@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,8 +28,8 @@ from zlts20 import devices  # noqa: E402
 WEB = Path(__file__).resolve().parent / "web"
 HOST = os.environ.get("ZLT_HOST", "192.168.1.1")
 
-# MyExe VPN geometry (stack column 386, total stack height 311).
-WIN_W, WIN_H = 386, 311
+# MyExe VPN geometry: total 386 wide = main + GAP + rail; 311 tall.
+MAIN_W, RAIL_W, GAP, H = 346, 38, 2, 311
 CLAY = "#fdfaf7"
 
 
@@ -37,58 +38,79 @@ def _signal_bars(rsrp: str) -> int:
         v = int(float(rsrp))
     except (TypeError, ValueError):
         return 0
-    # -80 and up = full, -120 and below = empty.
     return max(0, min(5, round((v + 120) / 8)))
 
 
+# -- Win32 helpers for the live dock loop ---------------------------------
+
+def _hwnd(window) -> int:
+    try:
+        return int(window.native.Handle)
+    except Exception:
+        return 0
+
+
+def _get_rect(hwnd: int):
+    import ctypes
+    from ctypes import wintypes
+
+    r = wintypes.RECT()
+    if ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(r)):
+        return r.left, r.top, r.right, r.bottom
+    return None
+
+
+def _is_iconic(hwnd: int) -> bool:
+    import ctypes
+    return bool(ctypes.windll.user32.IsIconic(hwnd))
+
+
 class Api:
-    """Bridge exposed to the web UI as window.pywebview.api."""
+    """Bridge exposed to both windows as window.pywebview.api."""
 
     def __init__(self) -> None:
-        self.window = None
+        self.main = None
+        self.rail = None
 
-    def bind(self, window) -> None:
-        self.window = window
+    def bind(self, main, rail) -> None:
+        self.main, self.rail = main, rail
 
     # -- window controls ---------------------------------------------------
 
-    def begin_drag(self, _key: str = "main") -> None:
-        """Start a native window move (Win32 caption-drag trick)."""
-        try:
-            import ctypes
-
-            hwnd = int(self.window.native.Handle)
-            ctypes.windll.user32.ReleaseCapture()
-            # WM_NCLBUTTONDOWN=0xA1, HTCAPTION=2
-            ctypes.windll.user32.SendMessageW(hwnd, 0xA1, 2, 0)
-        except Exception:
-            pass
-
     def close(self) -> None:
-        try:
-            self.window.destroy()
-        except Exception:
-            os._exit(0)
+        for w in (self.rail, self.main):
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        os._exit(0)
 
     def minimize(self) -> None:
-        try:
-            self.window.minimize()
-        except Exception:
-            pass
+        for w in (self.main, self.rail):
+            try:
+                w.minimize()
+            except Exception:
+                pass
 
     def set_theme(self, name: str) -> None:
-        # The page owns the theme; nothing to persist yet.
-        _ = name
+        js = "window.setTheme && window.setTheme(%s)" % json.dumps(name)
+        for w in (self.main, self.rail):
+            try:
+                w.evaluate_js(
+                    "document.documentElement.dataset.theme=%s;%s"
+                    % (json.dumps(name), js)
+                )
+            except Exception:
+                pass
 
     def disclaimer(self) -> None:
         self._alert(
-            "wrice ZLT S20 - device-ownership tooling for hardware you own. "
-            "It manages your router's config; it does NOT raise your speed "
-            "(that cap is set by the carrier core network, not the router)."
+            "wrice ZLT S20 - device-ownership tooling for hardware you own. It "
+            "manages your router's config; it does NOT raise your speed (that "
+            "cap is set by the carrier core network, not the router)."
         )
 
     def export_data(self) -> None:
-        """Write the current device snapshot to a JSON file on the Desktop."""
         try:
             data = self.snapshot(full=True)
             out = Path.home() / "Desktop" / "zlts20-snapshot.json"
@@ -99,19 +121,17 @@ class Api:
 
     def open_shell(self) -> None:
         self._alert(
-            "Shell access (busybox/telnet injection) is opt-in and not enabled "
-            "in this build. It will be added behind an explicit guard."
+            "Shell access (busybox/telnet) is opt-in and not enabled in this "
+            "build. It will be added behind an explicit guard."
         )
 
     # -- data --------------------------------------------------------------
 
     def snapshot(self, full: bool = False) -> dict:
-        """Read-only device snapshot for the UI (anonymous, fast)."""
         try:
             c = ZltClient(HOST, timeout=6.0)
             info = devices.identify(c)
             ti = devices.true_identity(info)
-            raw = info.raw
             rsrp = ""
             try:
                 sig = c.get("lte_rsrp")
@@ -122,12 +142,12 @@ class Api:
                 "model": ti.get("model", "ZLT S20"),
                 "device": f"{ti.get('model','?')} / {ti.get('board','?')}",
                 "fw": info.software.firmware or "login for firmware",
-                "apn": raw.get("wan_apn", "") or "unknown",
+                "apn": info.raw.get("wan_apn", "") or "unknown",
                 "rsrp": rsrp or "--",
                 "bars": _signal_bars(rsrp),
                 "reachable": bool(info.hardware.cr_version),
-                "status": ("Connected - " + info.signature)
-                if info.hardware.cr_version else "Router unreachable",
+                "status": (info.signature if info.hardware.cr_version
+                           else "Router unreachable"),
             }
             if full:
                 snap["camouflage"] = devices.camouflage_report(info)
@@ -140,26 +160,70 @@ class Api:
 
     def _alert(self, msg: str) -> None:
         try:
-            self.window.evaluate_js(
-                "window.__toast && window.__toast(%s)" % json.dumps(msg)
+            self.main.evaluate_js(
+                "window.__toast?window.__toast(%s):alert(%s)"
+                % (json.dumps(msg), json.dumps(msg))
             )
         except Exception:
             print(msg)
 
 
+def _dock_loop(api: Api) -> None:
+    """Keep the rail glued to the main window's right edge, live."""
+    time.sleep(0.6)  # let both windows get their native handles
+    hm, hr = _hwnd(api.main), _hwnd(api.rail)
+    if not hm or not hr:
+        return
+    last = None
+    while True:
+        try:
+            if _is_iconic(hm):
+                time.sleep(0.15)
+                continue
+            rect = _get_rect(hm)
+            if rect:
+                left, top, right, _ = rect
+                want = (right + GAP, top)
+                if want != last:
+                    api.rail.move(want[0], want[1])
+                    last = want
+        except Exception:
+            pass
+        time.sleep(0.03)
+
+
+def _start(api: Api) -> None:
+    threading.Thread(target=_dock_loop, args=(api,), daemon=True).start()
+
+
 def main() -> int:
+    import ctypes
+    try:
+        sw = ctypes.windll.user32.GetSystemMetrics(0)
+        sh = ctypes.windll.user32.GetSystemMetrics(1)
+    except Exception:
+        sw, sh = 1366, 768
+    total_w = MAIN_W + GAP + RAIL_W
+    x = max(0, (sw - total_w) // 2)
+    y = max(0, (sh - H) // 3)
+
     api = Api()
-    window = webview.create_window(
-        "wrice ZLT S20",
-        url=str(WEB / "index.html"),
-        width=WIN_W, height=WIN_H,
-        frameless=True, easy_drag=False, on_top=False,
+    main_w = webview.create_window(
+        "wrice ZLT S20", url=str(WEB / "main.html"),
+        width=MAIN_W, height=H, x=x, y=y,
+        frameless=True, easy_drag=False, on_top=True,
         background_color=CLAY, text_select=False,
-        min_size=(WIN_W, WIN_H),
-        js_api=api,
+        min_size=(MAIN_W, H), js_api=api,
     )
-    api.bind(window)
-    webview.start()
+    rail_w = webview.create_window(
+        "", url=str(WEB / "rail.html"),
+        width=RAIL_W, height=H, x=x + MAIN_W + GAP, y=y,
+        frameless=True, easy_drag=False, on_top=True,
+        background_color=CLAY, text_select=False,
+        min_size=(RAIL_W, H), js_api=api,
+    )
+    api.bind(main_w, rail_w)
+    webview.start(_start, api)
     return 0
 
 

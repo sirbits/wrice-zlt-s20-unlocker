@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>rail</title>
+<style>
+  :root{
+    --paper:#ffffff; --line:#cec3ba; --muted:#5c5751;
+    --accent2:#a84e2f; --accentdim:#f6e7df; --bad:#b84a3a;
+  }
+  :root[data-theme="dark"]{ --paper:#262220; --line:#453d37; --muted:#b7aca4; --accentdim:#3a2a22; }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden}
+  body{display:flex; flex-direction:column; gap:6px; padding:0;
+       -webkit-user-select:none; user-select:none; background:transparent}
+  .btn{flex:1; border:1px solid var(--line); border-radius:9px; background:var(--paper); color:var(--muted);
+       display:grid; place-items:center; cursor:pointer; transition:background .12s,color .12s,border-color .12s,transform .07s}
+  .btn svg{width:16px;height:16px}
+  .btn:hover{background:var(--accentdim); color:var(--accent2); border-color:var(--accent2)}
+  .btn:active{transform:translateY(1px)}
+  .btn.close:hover{background:#fbe9e5; color:var(--bad); border-color:var(--bad)}
+</style>
+</head>
+<body>
+  <button class="btn close" title="Close" onclick="API('close')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  <button class="btn" title="Minimize" onclick="API('minimize')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12h14"/></svg></button>
+  <button class="btn" title="Theme" onclick="toggleTheme()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1111.2 3 7 7 0 0021 12.8z"/></svg></button>
+  <button class="btn" title="Export data" onclick="API('export_data')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14"/></svg></button>
+  <button class="btn" title="Shell" onclick="API('open_shell')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 7l5 5-5 5M13 17h6"/></svg></button>
+  <button class="btn" title="Disclaimer" onclick="API('disclaimer')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg></button>
+<script>
+  var dark=false;
+  function API(name){ var a=window.pywebview&&window.pywebview.api; if(a&&a[name]) a[name](); }
+  function toggleTheme(){ dark=!dark; var t=dark?"dark":"light";
+    document.documentElement.dataset.theme=t;
+    var a=window.pywebview&&window.pywebview.api; if(a&&a.set_theme) a.set_theme(t); }
+</script>
+</body>
+</html>
