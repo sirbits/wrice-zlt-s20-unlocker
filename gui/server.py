@@ -36,6 +36,7 @@ from zlts20 import acs as acsmod
 
 HOST_BIND = "127.0.0.1"
 PUSH_DIR = Path(__file__).resolve().parent / "push-files"
+VENDOR_DIR = Path(__file__).resolve().parent / "web" / "vendor"
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
@@ -80,9 +81,13 @@ def _page(title: str, body: str) -> bytes:
     return html.encode("utf-8")
 
 
-def _ws_send(sock, data) -> None:
-    b = data.encode("utf-8") if isinstance(data, str) else data
-    hdr = bytearray([0x81])
+def _ws_send(sock, data, op=None) -> None:
+    """Send one WebSocket frame. str -> text (0x1), bytes -> binary (0x2)."""
+    if isinstance(data, str):
+        b = data.encode("utf-8"); op = op or 0x1
+    else:
+        b = bytes(data); op = op or 0x2
+    hdr = bytearray([0x80 | op])
     n = len(b)
     if n < 126:
         hdr.append(n)
@@ -93,42 +98,123 @@ def _ws_send(sock, data) -> None:
     sock.sendall(bytes(hdr) + b)
 
 
+def _ws_recv_frame(sock, buf):
+    """Read one client WebSocket frame from `sock`, buffering partial reads in
+    the bytearray `buf` across calls. Returns (opcode, unmasked_payload), or
+    (0x8, b"") when the peer closed, or None on an idle timeout."""
+    closed = [False]
+
+    def need(k):
+        while len(buf) < k:
+            try:
+                chunk = sock.recv(4096)
+            except socket.timeout:
+                return False
+            except OSError:
+                closed[0] = True
+                return False
+            if not chunk:
+                closed[0] = True
+                return False
+            buf.extend(chunk)
+        return True
+
+    def fail():
+        return (0x8, b"") if closed[0] else None
+
+    if not need(2):
+        return fail()
+    op = buf[0] & 0x0f
+    masked = buf[1] & 0x80
+    ln = buf[1] & 0x7f
+    idx = 2
+    if ln == 126:
+        if not need(4):
+            return fail()
+        ln = struct.unpack(">H", bytes(buf[2:4]))[0]; idx = 4
+    elif ln == 127:
+        if not need(10):
+            return fail()
+        ln = struct.unpack(">Q", bytes(buf[2:10]))[0]; idx = 10
+    total = idx + (4 if masked else 0) + ln
+    if not need(total):
+        return fail()
+    mask = bytes(buf[idx:idx + 4]) if masked else b"\x00\x00\x00\x00"
+    off = idx + (4 if masked else 0)
+    payload = bytearray(buf[off:off + ln])
+    if masked:
+        for i in range(ln):
+            payload[i] ^= mask[i & 3]
+    del buf[:total]
+    return op, bytes(payload)
+
+
+def _telnet_filter(data: bytearray, devsock) -> bytes:
+    """Strip telnet IAC sequences from device->client bytes, refusing every
+    option (so the daemon gives a plain cooked PTY). Writes WONT/DONT replies
+    back to `devsock`."""
+    out = bytearray()
+    i, n = 0, len(data)
+    while i < n:
+        c = data[i]
+        if c == 255 and i + 1 < n:  # IAC
+            cmd = data[i + 1]
+            if cmd in (253, 251) and i + 2 < n:  # DO / WILL -> refuse
+                opt = data[i + 2]
+                resp = 252 if cmd == 253 else 254  # WONT / DONT
+                try:
+                    devsock.sendall(bytes([255, resp, opt]))
+                except OSError:
+                    pass
+                i += 3; continue
+            if cmd in (254, 252) and i + 2 < n:  # DONT / WONT -> consume
+                i += 3; continue
+            if cmd == 250:  # SB ... IAC SE
+                j = data.find(b"\xff\xf0", i)
+                i = (j + 2) if j != -1 else n; continue
+            if cmd == 255:  # escaped 0xff
+                out.append(255); i += 2; continue
+            i += 2; continue
+        out.append(c); i += 1
+    return bytes(out)
+
+
 _CSS = r"""<style>
-:root{--bg:#0b0d0f;--panel:#101316;--panel2:#0d1013;--line:#23282e;--line2:#2e343b;
---ink:#c3c8ce;--ink2:#e4e8ec;--muted:#697079;--accent:#9aa7a0;--accentdim:#161b19;
---ok:#8fae95;--bad:#c08a8a;--warn:#c0ab84;
+:root{--bg:#161a20;--panel:#1f252d;--panel2:#1a1f26;--line:#3a434f;--line2:#4e5a68;
+--ink:#e4e8ed;--ink2:#ffffff;--muted:#a6b1bd;--accent:#64d8c6;--accentdim:#17211f;
+--ok:#78dd98;--bad:#f0a0a0;--warn:#edcf8a;
 --mono:"Cascadia Mono","JetBrains Mono","Consolas",ui-monospace,monospace;
 --sans:"Inter","Segoe UI",system-ui,sans-serif}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);font:13px/1.5 var(--mono);color:var(--ink);min-height:100vh}
-.wrap{max-width:1060px;margin:0 auto;padding:0 16px 56px}
+body{margin:0;background:var(--bg);font:14px/1.6 var(--mono);color:var(--ink);min-height:100vh}
+.wrap{max-width:1000px;margin:0 auto;padding:0 20px 56px}
 .topbar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:14px;
 padding:9px 16px;margin:0 -16px 16px;background:var(--bg);border-bottom:1px solid var(--line)}
 .brand{font:600 13px var(--mono);color:var(--ink2);letter-spacing:.5px}.brand b{color:var(--muted)}
 .topbar nav{display:flex;gap:2px;margin-left:auto}
-.topbar nav a{font:600 12px var(--mono);color:var(--muted);text-decoration:none;padding:5px 10px;border:1px solid transparent}
+.topbar nav a{font:600 13px var(--mono);color:var(--ink);text-decoration:none;padding:5px 11px;border:1px solid transparent}
 .topbar nav a:hover{color:var(--ink2);border-color:var(--line)}
 .topbar nav a.on{color:var(--ink2);border-color:var(--line2);background:var(--panel)}
 h1{font:600 16px/1.2 var(--mono);margin:14px 0 4px;color:var(--ink2);letter-spacing:.3px}
-h3{font:600 11px var(--mono);margin:0 0 10px;color:var(--muted);text-transform:uppercase;letter-spacing:1px}
-.sub{color:var(--muted);margin:0 0 14px;font-size:12px}
-.card{background:var(--panel);border:1px solid var(--line);padding:14px;margin:10px 0}
+h3{font:600 12px var(--mono);margin:0 0 10px;color:var(--ink2);text-transform:uppercase;letter-spacing:1px}
+.sub{color:var(--muted);margin:0 0 14px;font-size:13px}
+.card{background:var(--panel);border:1px solid var(--line);padding:16px;margin:12px 0}
 .card.pad0{padding:0}
 .row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media(max-width:720px){.grid{grid-template-columns:1fr}}
 a.btn,button,input,select,textarea{font:inherit}
-button,a.btn{background:#171b1f;color:var(--ink2);border:1px solid var(--line2);
-padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-block;font-weight:600;font-size:12px}
-button:hover,a.btn:hover{background:#1d2227;border-color:#3a4149}
-button.pri{background:#20262b;border-color:#404850;color:var(--ink2)}
-button.pri:hover{background:#262d33}
+button,a.btn{background:#2b333d;color:var(--ink2);border:1px solid var(--line2);
+padding:7px 13px;cursor:pointer;text-decoration:none;display:inline-block;font-weight:600;font-size:13px}
+button:hover,a.btn:hover{background:#353f4b;border-color:#5a6676}
+button.pri{background:#1d3b36;border-color:var(--accent);color:#bff3ea}
+button.pri:hover{background:#244a43}
 button.danger{color:#cf9c9c;border-color:#4a3030}button.danger:hover{background:#231a1a}
 button:disabled{opacity:.4;cursor:default}
-input,select,textarea{border:1px solid var(--line2);padding:6px 9px;background:#07090b;color:var(--ink2)}
-input:focus,select:focus,textarea:focus{outline:none;border-color:#454d55}
-input{min-width:150px}input::placeholder,textarea::placeholder{color:#4b535b}
-label{font-size:11px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.5px}
+input,select,textarea{border:1px solid var(--line2);padding:7px 10px;background:#0c1014;color:var(--ink2);font-size:13px}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent)}
+input{min-width:150px}input::placeholder,textarea::placeholder{color:#6c7784}
+label{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.5px}
 pre,#term{background:#060708;color:#b7c0b9;border:1px solid var(--line);padding:11px;
 font:12.5px/1.5 var(--mono);white-space:pre-wrap;word-break:break-word;overflow:auto}
 #term{height:52vh;cursor:text}
@@ -139,11 +225,11 @@ font:12.5px/1.5 var(--mono);white-space:pre-wrap;word-break:break-word;overflow:
 .termline input:focus{border:none}
 .tag{font:600 11px var(--mono);padding:2px 7px;background:#0e1316;color:var(--accent);border:1px solid var(--line2)}
 .ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.mut{color:var(--muted)}
-table{width:100%;border-collapse:collapse;font-size:12px}
-td,th{border-bottom:1px solid var(--line);padding:5px 9px;text-align:left;vertical-align:top}
-th{color:var(--muted);font-weight:600;text-transform:uppercase;font-size:10px;letter-spacing:.5px;position:sticky;top:0;background:var(--panel)}
-tr:hover td{background:#0f1316}
-code{font-family:var(--mono);background:#0e1215;color:#aeb8b1;padding:1px 5px;border:1px solid var(--line)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{border-bottom:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+th{color:var(--muted);font-weight:600;text-transform:uppercase;font-size:11px;letter-spacing:.5px;position:sticky;top:0;background:var(--panel)}
+tr:hover td{background:#283039}
+code{font-family:var(--mono);background:#11161b;color:#cdd6de;padding:1px 6px;border:1px solid var(--line2)}
 .scroll{max-height:46vh;overflow:auto}
 details summary{color:var(--muted);cursor:pointer}
 .kbd{font:11px var(--mono);background:#0e1215;border:1px solid var(--line2);padding:1px 5px;color:var(--muted)}
@@ -154,85 +240,58 @@ details summary{color:var(--muted);cursor:pointer}
 _LANDING = r"""<div class="wrap"><div class="topbar"><span class="brand">wrice <b>//</b> ZLT S20</span><nav><a href="/shell">shell</a><a href="/tr069">tr-069</a></nav></div><h1>Device console</h1><p class="sub">Local operator console for the parts that do not fit the app window. Everything is served locally.</p><div class="grid"><a class="card" href="/shell" style="text-decoration:none;color:inherit"><h3>Device shell</h3><p class="sub" style="margin:0">Root telnet/SSH, firmware dump, on-box nv/TR-069.</p></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit"><h3>TR-069 / ACS</h3><p class="sub" style="margin:0">Full CWMP ACS: every RPC, data-model browser, point-at-ACS.</p></a></div></div>"""
 
 _SHELL = r"""<div class="wrap"><h1>Device shell</h1>
-<p class="sub">Root shell to <span class="tag" id="host">...</span> over the on-box
-telnet/SSH daemon. No injection: the enable flag is written the official way and
-the real ports are probed (telnet <span class=kbd>23</span>/<span class=kbd>4719</span>,
-ssh <span class=kbd>8357</span>).</p>
-<div class="card"><div class="row">
-<label>Transport</label>
-<select id="tr"><option value="telnet">telnet (23 / 4719)</option><option value="ssh">SSH / dropbear (8357)</option></select>
-<label>Password</label><input id="pw" type="password" placeholder="(telnet: often none)">
-<button class="pri" id="open" onclick="openShell()">Connect</button>
-<button id="rb" style="display:none" onclick="rebootShell()">Reboot to apply</button>
-<button onclick="closeShell()">Disconnect</button>
-<span id="st"></span></div>
-<details style="margin-top:10px"><summary class="sub">Advanced: live inject (fallback, no reboot)</summary>
-<div class="row" style="margin-top:8px"><input id="at" placeholder="AT engineering command (from USB capture)" style="min-width:340px;font-family:var(--mono)">
-<button onclick="injectShell()">Inject via send_at_tools</button></div>
-<p class="sub">Pushes an AT command through <code>send_at_tools</code> to start the daemon
-without a reboot. The exact AT string is firmware-specific (USB capture, see SPEC).</p></details></div>
-<div class="card pad0" style="padding:14px">
-<div class="row" style="justify-content:space-between"><h3 style="margin:0">Terminal</h3>
-<div><span class="pill" id="connpill">offline</span>
-<button id="ctrlc" onclick="sendCtrlC()" title="interrupt" style="margin-left:6px">Ctrl-C</button>
-<button onclick="clearTerm()">Clear</button></div></div>
-<div id="term">Not connected.</div>
-<div class="termline"><span class="ps" id="ps">$</span>
-<input id="in" placeholder="type a command, Enter to run  (Up/Down = history)" autocomplete="off" spellcheck="false"></div>
-<p class="sub" style="margin:8px 0 0">Interactive line shell over a persistent session: command
-history with <span class=kbd>Up</span>/<span class=kbd>Down</span>, interrupt with
-<span class=kbd>Ctrl-C</span>. Full-screen TUIs (vi/top) are not supported over this transport.</p></div>
+<p class="sub">Real interactive root terminal to <span class="tag" id="host">...</span>,
+raw-bridged to the on-box telnet daemon over a WebSocket. The daemon is enabled
+the official way (telnetdEnable flag) before connecting - no injection. Type
+inline: keys, control chars and full-screen TUIs (vi/top) all pass through.</p>
+<div class="card pad0" style="padding:12px">
+<div class="row" style="justify-content:space-between;margin-bottom:10px">
+<div class="row"><span class="pill" id="connpill">offline</span><span id="st" class="sub"></span></div>
+<div><button class="pri" id="recon" onclick="connect()">Reconnect</button>
+<button onclick="term.reset()">Clear</button></div></div>
+<div id="term" style="height:60vh;padding:6px;border:1px solid var(--line);background:#060708"></div></div>
 <div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Firmware</h3>
 <div><button onclick="fwList()">List partitions</button>
 <button onclick="fwDump('')">Dump all to Desktop</button></div></div>
 <span id="fwst" class="sub"></span><table id="fwtbl"></table></div>
 </div>
+<link rel="stylesheet" href="/vendor/xterm.css">
+<script src="/vendor/xterm.js"></script>
+<script src="/vendor/xterm-addon-fit.js"></script>
 <script>
-var T=document.getElementById('term'),IN=document.getElementById('in');
-var HIST=[],HI=0,CONN=false;
-function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');}
-function put(s,cls){var span=document.createElement('span');if(cls)span.className=cls;span.textContent=s;T.appendChild(span);T.scrollTop=T.scrollHeight;}
-function clearTerm(){T.textContent='';}
-function setConn(on,txt){CONN=on;var p=document.getElementById('connpill');p.textContent=txt||(on?'connected':'offline');p.style.color=on?'var(--ok)':'var(--muted)';}
+var term=new Terminal({cursorBlink:true,scrollback:5000,
+  fontFamily:'"Cascadia Mono","JetBrains Mono","Consolas",monospace',fontSize:13,
+  theme:{background:'#060708',foreground:'#b7c0b9',cursor:'#9aa7a0',selectionBackground:'#263040'}});
+var fit=new FitAddon.FitAddon();term.loadAddon(fit);
+term.open(document.getElementById('term'));
+function doFit(){try{fit.fit();}catch(e){}}
+doFit();window.addEventListener('resize',doFit);
+var WS=null;
+function setConn(on,txt){var p=document.getElementById('connpill');p.textContent=txt||(on?'connected':'offline');p.style.color=on?'var(--ok)':'var(--muted)';}
+function connect(){
+  if(WS){try{WS.close();}catch(e){}WS=null;}
+  var st=document.getElementById('st');st.textContent=' enabling daemon + connecting...';setConn(false,'connecting');
+  var ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws/shell');
+  ws.binaryType='arraybuffer';WS=ws;
+  ws.onopen=function(){setConn(true,'connected');st.textContent='';doFit();term.focus();};
+  ws.onmessage=function(e){if(typeof e.data==='string')term.write(e.data);else term.write(new Uint8Array(e.data));};
+  ws.onclose=function(){setConn(false,'offline');if(WS===ws)WS=null;};
+  ws.onerror=function(){st.innerHTML=' <span class=bad>websocket error</span>';};
+}
+term.onData(function(d){if(WS&&WS.readyState===1)WS.send(d);});
+connect();
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
-async function openShell(){var st=document.getElementById('st');st.textContent=' connecting...';
-  var d=await post('/api/shell/open',{transport:document.getElementById('tr').value,password:document.getElementById('pw').value});
-  if(d.ok){st.innerHTML=' <span class=ok>connected ('+d.transport+')</span>';T.textContent=d.banner||'Connected.\n';setConn(true,'connected ('+d.transport+')');document.getElementById('rb').style.display='none';IN.focus();}
-  else{st.innerHTML=' <span class=bad>'+esc(d.error||'failed')+'</span>';setConn(false);
-    if(d.needs_reboot){document.getElementById('rb').style.display='';st.innerHTML+=' <span class=warn>- use Reboot to apply</span>';}}
-}
-async function injectShell(){var st=document.getElementById('st');var at=document.getElementById('at').value;
-  if(!at){st.innerHTML=' <span class=bad>enter an AT command first</span>';return;}
-  st.innerHTML=' <span class=warn>injecting...</span>';
-  var d=await post('/api/shell/inject',{transport:document.getElementById('tr').value,password:document.getElementById('pw').value,at:at});
-  if(d.ok){st.innerHTML=' <span class=ok>connected ('+d.transport+')</span>';T.textContent=d.banner||'Connected.\n';setConn(true);IN.focus();}
-  else st.innerHTML=' <span class=bad>'+esc(d.error||'failed')+'</span>';
-}
-async function rebootShell(){var st=document.getElementById('st');st.innerHTML=' <span class=warn>rebooting, waiting for daemon (~2.5 min)...</span>';
-  var d=await post('/api/shell/reboot',{transport:document.getElementById('tr').value,password:document.getElementById('pw').value});
-  if(d.ok){st.innerHTML=' <span class=ok>connected ('+d.transport+')</span>';T.textContent=d.banner||'Connected.\n';setConn(true);document.getElementById('rb').style.display='none';IN.focus();}
-  else st.innerHTML=' <span class=bad>'+esc(d.error||'failed')+'</span>';
-}
-async function run(){var c=IN.value;if(!c)return;put('\n$ ','pfx');put(c+'\n');IN.value='';
-  if(c.trim()){HIST.push(c);HI=HIST.length;}
-  var d=await post('/api/shell/exec',{cmd:c});
-  if(d.ok)put(d.out||'');else put('[error] '+(d.error||'')+'\n','er');}
-async function sendCtrlC(){if(!CONN)return;put('^C\n','mut');var d=await post('/api/shell/raw',{data:'\u0003'});if(d.ok)put(d.out||'');}
-async function closeShell(){await post('/api/shell/close',{});setConn(false);T.textContent='Not connected.';}
-IN.addEventListener('keydown',function(e){
-  if(e.key==='Enter'){run();}
-  else if(e.key==='ArrowUp'){if(HI>0){HI--;IN.value=HIST[HI]||'';e.preventDefault();}}
-  else if(e.key==='ArrowDown'){if(HI<HIST.length){HI++;IN.value=HIST[HI]||'';}e.preventDefault();}
-  else if(e.ctrlKey&&e.key==='c'&&!window.getSelection().toString()){sendCtrlC();e.preventDefault();}
-});
-T.addEventListener('click',function(){if(!window.getSelection().toString())IN.focus();});
-async function fwList(){var s=document.getElementById('fwst');s.textContent=' reading...';
-  var d=await post('/api/fw/list',{});if(!d.ok){s.textContent=' '+(d.error||'failed');return;}
+async function ensureLineShell(){var d=await post('/api/shell/open',{transport:'telnet'});return d.ok;}
+async function fwList(){var s=document.getElementById('fwst');s.textContent=' opening line shell...';
+  if(!await ensureLineShell()){s.textContent=' could not open line shell';return;}
+  s.textContent=' reading...';var d=await post('/api/fw/list',{});if(!d.ok){s.textContent=' '+(d.error||'failed');return;}
   s.textContent=' '+d.parts.length+' partitions';var t='<tr><th>Device</th><th>Name</th><th>Size</th><th></th></tr>';
   d.parts.forEach(function(p){t+='<tr><td><code>'+p.dev+'</code></td><td>'+p.name+'</td><td>'+(p.size/1024).toFixed(0)+' KB</td>'+
     '<td><button onclick="fwDump(\''+p.dev+'\')">Dump</button></td></tr>';});
   document.getElementById('fwtbl').innerHTML=t;}
-async function fwDump(dev){var s=document.getElementById('fwst');s.textContent=' dumping '+(dev||'all')+'...';
+async function fwDump(dev){var s=document.getElementById('fwst');s.textContent=' opening line shell...';
+  if(!await ensureLineShell()){s.textContent=' could not open line shell';return;}
+  s.textContent=' dumping '+(dev||'all')+'...';
   var d=await post('/api/fw/dump',{dev:dev});if(!d.ok){s.textContent=' '+(d.error||'failed');return;}
   s.textContent=' saved: '+d.result.map(function(r){return r.error?(r.dev+' ERR'):(r.dev+' '+(r.bytes/1024).toFixed(0)+'KB');}).join(', ');}
 fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').textContent=d.host);
@@ -434,6 +493,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, _page("TR-069 ACS", _TR069))
         elif p == "/ws/tr069":
             self._ws_tr069()
+        elif p == "/ws/shell":
+            self._ws_shell()
+        elif p.startswith("/vendor/"):
+            self._serve_vendor(p[len("/vendor/"):])
         elif p == "/api/host":
             self._json({"host": self.state.device_host})
         elif p == "/api/tr069/state":
@@ -477,6 +540,121 @@ class _Handler(BaseHTTPRequestHandler):
                     pass
         except OSError:
             pass
+
+    def _serve_vendor(self, name):
+        safe = os.path.basename(name)
+        fp = VENDOR_DIR / safe
+        if not safe or not fp.is_file():
+            return self._send(404, b"no such file")
+        ct = ("text/css" if safe.endswith(".css")
+              else "application/javascript" if safe.endswith(".js")
+              else "application/octet-stream")
+        self._send(200, fp.read_bytes(), ct + "; charset=utf-8")
+
+    def _ws_shell(self):
+        """Raw-bridge an xterm front-end to the device telnet daemon. Enables
+        the daemon the official way first, then pumps bytes both directions
+        (device->ws in a reader thread, ws->device in this handler)."""
+        key = self.headers.get("Sec-WebSocket-Key")
+        if not key:
+            return self._send(400, b"expected websocket")
+        acc = base64.b64encode(hashlib.sha1((key + _WS_GUID).encode()).digest()).decode()
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", acc)
+        self.end_headers()
+        try:
+            self.wfile.flush()
+        except OSError:
+            return
+        wsock = self.connection
+        send_lock = threading.Lock()
+
+        def wsend(data):
+            with send_lock:
+                try:
+                    _ws_send(wsock, data)
+                except OSError:
+                    pass
+
+        host = self.state.device_host
+        try:
+            res = shmod.enable_shell(self.state.client(), host)
+            port = res.get("telnet_port") or shmod.first_open(host, shmod.TELNET_PORTS)
+        except Exception as e:  # noqa: BLE001
+            wsend("\r\n[shell] enable failed: %s\r\n" % e)
+            return
+        if not port:
+            tail = " (reboot to apply)" if res.get("needs_reboot") else ""
+            wsend("\r\n[shell] telnet daemon not listening%s\r\n" % tail)
+            return
+        try:
+            dev = socket.create_connection((host, port), timeout=6.0)
+        except OSError as e:
+            wsend("\r\n[shell] connect %s:%d failed: %s\r\n" % (host, port, e))
+            return
+        wsend("\r\n[shell] connected %s:%d (telnet, raw PTY)\r\n" % (host, port))
+
+        stop = threading.Event()
+
+        def pump():
+            dev.settimeout(1.0)
+            try:
+                while not stop.is_set():
+                    try:
+                        data = dev.recv(4096)
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    clean = _telnet_filter(bytearray(data), dev)
+                    if clean:
+                        wsend(clean)
+            finally:
+                stop.set()
+                wsend("\r\n[shell] session closed\r\n")
+                with send_lock:
+                    try:
+                        _ws_send(wsock, b"", op=0x8)  # close frame
+                    except OSError:
+                        pass
+
+        reader = threading.Thread(target=pump, daemon=True)
+        reader.start()
+
+        wsock.settimeout(1.0)
+        buf = bytearray()
+        try:
+            while not stop.is_set():
+                frame = _ws_recv_frame(wsock, buf)
+                if frame is None:
+                    continue
+                op, payload = frame
+                if op == 0x8:  # client close
+                    break
+                if op == 0x9:  # ping -> pong
+                    with send_lock:
+                        try:
+                            _ws_send(wsock, payload, op=0xA)
+                        except OSError:
+                            break
+                    continue
+                if op in (0x0, 0x1, 0x2) and payload:
+                    try:
+                        dev.sendall(payload)
+                    except OSError:
+                        break
+        except OSError:
+            pass
+        finally:
+            stop.set()
+            try:
+                dev.close()
+            except OSError:
+                pass
 
     def _serve_push_file(self, name):
         safe = os.path.basename(name)
