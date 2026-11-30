@@ -246,6 +246,9 @@ details summary{color:var(--muted);cursor:pointer;font-size:12px}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#d9ccbd}::-webkit-scrollbar-track{background:transparent}
 /* web console = square corners (app window stays rounded; that is separate) */
 .card,button,a.btn,input,select,textarea,.tag,.pill,pre,#term,code,.kbd,.topbar nav a,#term canvas{border-radius:0 !important}
+/* toolbar: uniform control height, clean alignment */
+.stoolbar{align-items:center}
+.stoolbar select,.stoolbar button{height:36px;line-height:1;padding-top:0;padding-bottom:0}
 </style>"""
 
 _LANDING = r"""<div class="wrap"><h1>Console</h1><div class="grid"><a class="card" href="/device" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device controls</h3><div style="font-weight:600;color:var(--ink)">APN, network mode, operator, band, antenna</div></a><a class="card" href="/shell" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device shell</h3><div style="font-weight:600;color:var(--ink)">Root terminal (telnet / SSH)</div></a><a class="card" href="/firmware" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Firmware</h3><div style="font-weight:600;color:var(--ink)">Partitions, dump to Desktop</div></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">TR-069 / ACS</h3><div style="font-weight:600;color:var(--ink)">CWMP ACS, point device</div></a></div></div>"""
@@ -282,7 +285,9 @@ _DEVICE = r"""<div class="wrap">
 <div class="row"><button onclick="scanNet()">Scan operators</button>
 <select id="plmn" style="min-width:220px"><option value="">(scan first)</option></select>
 <input id="rat" placeholder="RAT (7=LTE)" value="7" style="max-width:120px">
-<button class="pri" onclick="selNet()">Select</button><span id="net_st" class="sub" style="margin:0"></span></div>
+<button class="pri" onclick="selNet()">Select</button>
+<button onclick="diagNet()" title="read the firmware's real network-select goform from its web JS">Diagnose</button>
+<span id="net_st" class="sub" style="margin:0"></span></div>
 <div id="scanres" class="sub" style="margin-top:8px"></div></div>
 
 <div class="grid">
@@ -337,13 +342,11 @@ _SHELL = r"""<div class="wrap">
 <div class="row" style="justify-content:space-between;margin:22px 0 12px">
 <h1 style="margin:0">Shell <span class="tag" id="host" style="vertical-align:middle">...</span></h1>
 <div class="row"><span class="pill" id="connpill">offline</span><span id="st" class="sub" style="margin:0"></span></div></div>
-<div class="row" style="margin-bottom:10px;gap:8px">
-<label style="align-self:center">Link</label>
+<div class="row stoolbar" style="margin-bottom:10px;gap:8px">
 <select id="conn" onchange="connect()" title="Connection to the router; Auto picks the most stable detected"><option value="auto">Auto</option><option value="wifi">WiFi</option><option value="lan">LAN cable</option><option value="usb">USB</option></select>
-<label style="align-self:center">Shell</label>
-<select id="stype" onchange="connect()"><option value="telnet">telnet</option><option value="ssh">SSH</option></select>
+<select id="stype" onchange="stypeChange()" title="Shell transport"><option value="telnet">telnet</option><option value="ssh">SSH</option></select>
 <button class="pri" id="recon" onclick="connect()">Reconnect</button>
-<button onclick="enableTelnet()" title="Set the persisted telnet flag and reboot (survives future reboots)">Enable telnet (reboot)</button></div>
+<button id="enbtn" onclick="enableShell()" title="Set the persisted daemon flag and reboot (survives future reboots)">Enable telnet (reboot)</button></div>
 <div style="position:relative">
 <div id="term"></div>
 <button onclick="term.reset()" title="Clear" style="position:absolute;right:12px;bottom:12px;z-index:3;padding:4px 11px;font-size:12px;opacity:.82">Clear</button>
@@ -385,10 +388,14 @@ async function loadMethods(){try{var d=await (await fetch('/api/shell/methods'))
   if(d.recommended&&sel.value==='auto')document.getElementById('st').innerHTML=' <span class=mut>link: '+d.recommended+'</span>';
 }catch(e){}}
 loadMethods();connect();
-async function enableTelnet(){
-  term.write('\r\n[enable] setting the persisted telnet flag and rebooting the router (~2.5 min, telnet then stays on after boots)...\r\n');
-  var d=await post('/api/shell/reboot',{transport:'telnet'});
-  if(d.ok){term.write('[enable] telnet is up ('+(d.transport||'telnet')+'); connecting...\r\n');connect();}
+function stypeChange(){
+  var t=document.getElementById('stype').value;
+  document.getElementById('enbtn').textContent=(t==='ssh'?'Enable SSH (reboot)':'Enable telnet (reboot)');
+  connect();}
+async function enableShell(){var t=document.getElementById('stype').value;
+  term.write('\r\n[enable] setting the persisted '+t+' flag and rebooting the router (~2.5 min, it then stays on after boots)...\r\n');
+  var d=await post('/api/shell/reboot',{transport:t});
+  if(d.ok){term.write('[enable] '+(d.transport||t)+' is up; connecting...\r\n');connect();}
   else term.write('[enable] failed: '+((d.error||'unknown')+'').replace(/[<>]/g,'')+'\r\n');}
 fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').textContent=d.host);
 </script>"""
@@ -396,20 +403,20 @@ fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').tex
 _FIRMWARE = r"""<div class="wrap">
 <div class="row" style="justify-content:space-between;margin:22px 0 12px">
 <h1 style="margin:0">Firmware <span class="tag" id="host" style="vertical-align:middle">...</span></h1>
-<div class="row"><span class="pill" id="fwconn">shell needed</span>
-<button class="pri" onclick="fwList()">List partitions</button>
+<div class="row stoolbar"><button class="pri" onclick="fwList()">List partitions</button>
 <button id="btnDumpAll" onclick="fwDump('')" disabled>Dump all to Desktop</button></div></div>
-<div id="fwst" class="sub"></div>
+<div class="sub" style="margin:0 0 8px"><span id="fwconn" class="mut">root shell: not connected</span><span id="fwst"></span></div>
 <div class="card pad0" style="padding:0;margin-top:6px"><table id="fwtbl"><tr><td class="sub" style="padding:16px">List partitions to begin. This opens a root shell on the device (connect it in Shell first if it needs a login), reads <code>/proc/mtd</code>, and streams each partition out as base64 to your Desktop.</td></tr></table></div>
 </div>
 <script>
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
-function setFwConn(on){var p=document.getElementById('fwconn');p.textContent=on?'shell ready':'shell needed';p.style.color=on?'var(--ok)':'var(--muted)';
+function setFwConn(on){var p=document.getElementById('fwconn');p.textContent=on?'root shell: ready':'root shell: not connected';p.style.color=on?'var(--ok)':'var(--muted)';
   document.getElementById('btnDumpAll').disabled=!on;}
 async function ensureLineShell(){var d=await post('/api/shell/open',{transport:'telnet'});setFwConn(d.ok);return d.ok;}
 async function fwList(){var s=document.getElementById('fwst');s.textContent=' opening root shell...';
   if(!await ensureLineShell()){s.innerHTML=' <span class=bad>could not open a root shell - connect it on the Shell page first (it may need a login)</span>';return;}
   s.textContent=' reading /proc/mtd...';var d=await post('/api/fw/list',{});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}
+  if(!d.parts.length){setFwConn(false);s.innerHTML=' <span class=bad>0 partitions - the shell is likely at the "TZ login:" prompt, not root. Open the Shell tab and log in first, then retry.</span>';return;}
   s.textContent=' '+d.parts.length+' partitions';var t='<tr><th>Device</th><th>Name</th><th>Size</th><th></th></tr>';
   d.parts.forEach(function(p){t+='<tr><td><code>'+p.dev+'</code></td><td>'+p.name+'</td><td>'+(p.size/1024).toFixed(0)+' KB</td>'+
     '<td><button onclick="fwDump(\''+p.dev+'\')">Dump</button></td></tr>';});
@@ -853,15 +860,35 @@ class _Handler(BaseHTTPRequestHandler):
             return
         port = shmod.first_open(host, shmod.SSH_PORTS) or shmod.SSH_PORT
         pw = self.state.password or ""
+        cli = None
         try:
-            cli = paramiko.SSHClient()
-            cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-            cli.connect(host, port=port, username="root", password=pw,
-                        look_for_keys=False, allow_agent=False, timeout=8)
-            chan = cli.invoke_shell(term="xterm")
+            sock = socket.create_connection((host, port), timeout=8)
+            t = paramiko.Transport(sock)
+            # Old dropbear offers only legacy SHA-1 kex / host keys that modern
+            # paramiko disables; put them back in preference so negotiation works.
+            try:
+                so = t.get_security_options()
+                legacy_kex = ("diffie-hellman-group14-sha1",
+                              "diffie-hellman-group-exchange-sha1",
+                              "diffie-hellman-group1-sha1")
+                so.kex = tuple(dict.fromkeys(legacy_kex + tuple(so.kex)))
+                so.key_types = tuple(dict.fromkeys(("ssh-rsa",) + tuple(so.key_types)))
+            except Exception:  # noqa: BLE001
+                pass
+            t.start_client(timeout=10)
+            t.auth_password("root", pw)
+            chan = t.open_session(timeout=8)
+            chan.get_pty(term="xterm")
+            chan.invoke_shell()
             chan.settimeout(0.5)
+            cli = t
         except Exception as e:  # noqa: BLE001
             wsend("\r\n[ssh] connect %s:%d failed: %s\r\n" % (host, port, e))
+            wsend("[ssh] tip: this build's dropbear is old; telnet (4719) is the reliable path.\r\n")
+            try:
+                sock.close()
+            except Exception:  # noqa: BLE001
+                pass
             return
         wsend("\r\n[ssh] connected %s:%d (dropbear)\r\n" % (host, port))
         stop = threading.Event()
@@ -962,6 +989,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._dev_band(b))
         elif p == "/api/dev/bands":
             self._json(self._dev_bands())
+        elif p == "/api/dev/webjs":
+            self._json(self._dev_webjs(b))
         elif p == "/api/dev/antenna":
             self._json(self._dev_write("antenna", b))
         elif p == "/api/dev/loginlock":
@@ -1247,6 +1276,30 @@ class _Handler(BaseHTTPRequestHandler):
                     "state": d.get("band_state", "")}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
+
+    def _dev_webjs(self, b):
+        """Read the device's own web JS (no shell) and return lines matching a
+        query - so we can discover the EXACT goform/fields this firmware uses
+        (e.g. for network selection) instead of guessing."""
+        import urllib.request
+        q = (b.get("q") or "NETWORK").upper()
+        host = self.state.device_host
+        paths = ["/js/service.js", "/web/js/service.js", "/jsapp/js/service.js",
+                 "/js/app.js", "/js/main.js", "/js/config.js", "/js/ajax.js"]
+        hits = []
+        for pth in paths:
+            try:
+                txt = urllib.request.urlopen("http://%s%s" % (host, pth),
+                                             timeout=5).read().decode("utf-8", "replace")
+            except Exception:  # noqa: BLE001
+                continue
+            for ln in txt.splitlines():
+                up = ln.upper()
+                if q in up and ("GOFORM" in up or "NETWORK" in up or "CMD=" in up or "SCAN" in up):
+                    hits.append({"file": pth, "line": ln.strip()[:220]})
+            if hits:
+                break
+        return {"ok": bool(hits), "hits": hits[:50], "tried": paths}
 
     def _dev_band(self, b):
         try:
