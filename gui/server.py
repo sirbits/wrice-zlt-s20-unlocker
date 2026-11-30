@@ -679,6 +679,18 @@ _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
 <span id="setst" class="hint"></span><span id="crst" class="hint"></span></div>
 <div id="devcfg" class="hint" style="margin-top:10px"></div></div>
 
+<div class="card"><div class="cardhead"><h3>Quick tasks (presets)</h3>
+<span class="hint">queues the right RPCs and pokes the device to run them now (needs the device pointed at this ACS)</span></div>
+<div class="fgrid c3">
+<div class="field"><label>WiFi SSID</label><div class="row" style="gap:6px"><input id="ps_ssid" placeholder="new SSID" style="flex:1"><button onclick="preset('wifi_ssid','ps_ssid')">Set</button></div></div>
+<div class="field"><label>WiFi password</label><div class="row" style="gap:6px"><input id="ps_pass" placeholder="new password" style="flex:1"><button onclick="preset('wifi_pass','ps_pass')">Set</button></div></div>
+<div class="field"><label>APN</label><div class="row" style="gap:6px"><input id="ps_apn" placeholder="apn name" style="flex:1"><button onclick="preset('apn','ps_apn')">Set</button></div></div>
+<div class="field"><label>Periodic inform (seconds)</label><div class="row" style="gap:6px"><input id="ps_int" type="number" value="300" style="flex:1"><button onclick="preset('inform_interval','ps_int')">Set</button></div></div>
+<div class="field"><label>Ping diagnostic (host)</label><div class="row" style="gap:6px"><input id="ps_ping" value="8.8.8.8" style="flex:1"><button onclick="preset('ping','ps_ping')">Ping</button></div></div>
+<div class="field"><label>Device actions</label><div class="row" style="gap:6px"><button onclick="preset('inform_now')">Inform now</button><button class="danger" onclick="preset('reboot')">Reboot</button></div></div>
+</div>
+<div id="presetst" class="hint" style="margin-top:10px"></div></div>
+
 <div class="grid">
 <div class="card"><h3>Last Inform</h3>
 <div id="inform" class="hint">No device has connected yet.</div>
@@ -688,7 +700,8 @@ _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
 </div>
 
 <div class="card"><div class="cardhead"><h3>Data model <span class="pill" id="pcount"></span></h3>
-<input id="filter" placeholder="filter parameters..." oninput="renderParams()" style="min-width:220px"></div>
+<div class="row" style="gap:8px"><button class="pri" onclick="discover()" title="Walk the whole device data model via GetParameterNames">Discover full tree</button>
+<input id="filter" placeholder="filter parameters..." oninput="renderParams()" style="min-width:200px"></div></div>
 <div class="scroll"><table id="params"></table></div></div>
 
 <div class="card"><h3>Queue an RPC</h3>
@@ -828,6 +841,17 @@ async function connReq(){var s=document.getElementById('crst');s.textContent='se
   var d=await post('/api/tr069/connreq',{username:document.getElementById('cru').value,password:document.getElementById('crp').value});
   s.innerHTML=d.ok?('<span class=ok>CPE accepted ('+d.status+') - it should Inform now</span>'):('<span class=bad>'+esc(d.error||('status '+d.status))+'</span>');
   setTimeout(refresh,1500);}
+async function preset(kind,inputId){
+  var v=inputId?(document.getElementById(inputId).value||''):'';
+  var st=document.getElementById('presetst');st.textContent='queuing '+kind+'...';
+  var d=await post('/api/tr069/preset',{kind:kind,value:v});
+  st.innerHTML=d.ok?('<span class=ok>queued: '+(d.queued||[]).join(', ')+' &middot; '+((d.cr&&d.cr.ok)?'device poked - running now':'will run on next Inform')+'</span>'):('<span class=bad>'+esc(d.error||'failed')+'</span>');
+  setTimeout(refresh,1800);}
+async function discover(){
+  var st=document.getElementById('presetst');st.textContent='discovering the data model...';
+  var d=await post('/api/tr069/discover',{});
+  st.innerHTML=d.ok?('<span class=ok>discovery queued &middot; '+((d.cr&&d.cr.ok)?'device answering - values will fill in':'waits for the next Inform')+'</span>'):('<span class=bad>'+esc(d.error||'failed')+'</span>');
+  setTimeout(refresh,2200);}
 async function refresh(){var d=await (await fetch('/api/tr069/state')).json();
   document.getElementById('acs').textContent=d.acs_url;document.getElementById('acs2').textContent=d.acs_url;
   CRURL=d.cr_url||'';
@@ -1388,6 +1412,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._tr069_queue(b))
         elif p == "/api/tr069/clear":
             self.state.acs.clear_pending(); self._json({"ok": True})
+        elif p == "/api/tr069/preset":
+            self._json(self._tr069_preset(b))
+        elif p == "/api/tr069/discover":
+            self._json(self._tr069_discover(b))
         elif p == "/api/tr069/connreq":
             self._json(self._tr069_connreq(b))
         elif p == "/api/tr069/setacs":
@@ -1504,6 +1532,69 @@ class _Handler(BaseHTTPRequestHandler):
         if not cr:
             return {"ok": False, "error": "no ConnectionRequestURL yet (wait for an Inform)"}
         return a.connection_request(cr, b.get("username", ""), b.get("password", ""))
+
+    def _tr069_cr_now(self):
+        """Poke the CPE to open a session now so queued RPCs run immediately."""
+        a = self.state.acs
+        cr = a.state(self._acs_url()).get("cr_url", "")
+        if not cr:
+            return {"ok": False, "error": "no ConnectionRequestURL yet (device must Inform this ACS once)"}
+        return a.connection_request(cr, _CR_USER, _CR_PASS)
+
+    # Common IGD data-model paths (this S20 family). SET presets target these;
+    # Discover walks the live tree so the user can read/edit anything else.
+    _WLAN = "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1."
+    _PPP = "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1."
+    _MGMT = "InternetGatewayDevice.ManagementServer."
+    _PING = "InternetGatewayDevice.IPPingDiagnostics."
+
+    def _tr069_discover(self, b):
+        a = self.state.acs
+        root = (b.get("path") or "InternetGatewayDevice.").strip()
+        # NextLevel=false -> the CPE returns the entire subtree under root at once.
+        a.queue_get_names(root, next_level=False)
+        return {"ok": True, "queued": "GetParameterNames %s (full subtree)" % root,
+                "cr": self._tr069_cr_now()}
+
+    def _tr069_preset(self, b):
+        a = self.state.acs
+        kind = b.get("kind", "")
+        val = (b.get("value", "") or "").strip()
+        done = []
+        if kind == "wifi_ssid":
+            if not val:
+                return {"ok": False, "error": "enter an SSID"}
+            a.queue_set([(self._WLAN + "SSID", val, "string")]); done.append("SSID=" + val)
+        elif kind == "wifi_pass":
+            if len(val) < 8:
+                return {"ok": False, "error": "WiFi password must be at least 8 characters"}
+            a.queue_set([(self._WLAN + "KeyPassphrase", val, "string")]); done.append("WiFi password set")
+        elif kind == "apn":
+            if not val:
+                return {"ok": False, "error": "enter an APN"}
+            a.queue_set([(self._PPP + "APN", val, "string")]); done.append("APN=" + val)
+        elif kind == "inform_interval":
+            n = max(10, int(val or "300"))
+            a.queue_set([(self._MGMT + "PeriodicInformEnable", "1", "boolean"),
+                         (self._MGMT + "PeriodicInformInterval", str(n), "unsignedInt")])
+            done.append("inform every %ds" % n)
+        elif kind == "inform_now":
+            a.queue_schedule_inform(5); done.append("ScheduleInform 5s")
+        elif kind == "reboot":
+            a.queue_reboot(); done.append("Reboot")
+        elif kind == "ping":
+            host = val or "8.8.8.8"
+            a.queue_set([(self._PING + "Host", host, "string"),
+                         (self._PING + "NumberOfRepetitions", "4", "unsignedInt"),
+                         (self._PING + "Timeout", "2000", "unsignedInt"),
+                         (self._PING + "DataBlockSize", "32", "unsignedInt"),
+                         (self._PING + "DiagnosticsState", "Requested", "string")])
+            a.queue_get([self._PING + "DiagnosticsState", self._PING + "SuccessCount",
+                         self._PING + "FailureCount", self._PING + "AverageResponseTime"])
+            done.append("IPPing " + host)
+        else:
+            return {"ok": False, "error": "unknown preset"}
+        return {"ok": True, "queued": done, "cr": self._tr069_cr_now()}
 
     def _lan_ip(self):
         """The PC's own LAN address on the device's subnet - what the CPE can
