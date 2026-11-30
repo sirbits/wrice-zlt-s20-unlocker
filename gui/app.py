@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import webview  # noqa: E402
 
-from zlts20.client import ZltClient  # noqa: E402
+from zlts20.client import ZltClient, LoginError, LockoutError  # noqa: E402
 from zlts20 import devices  # noqa: E402
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -46,9 +46,42 @@ class Api:
 
     def __init__(self) -> None:
         self._win = None
+        # Persistent device session so a login survives between snapshots.
+        self._client: "ZltClient | None" = None
+        self._pw: "str | None" = None          # working password, once found
+        self._encode = True                    # PASSWORD_ENCODE (from config.js)
+        self._tried_default = False            # default 'admin' attempted once
+        self._locked = False                   # router reports login lockout
+        self._lock = threading.Lock()
 
     def bind(self, window) -> None:
         self._win = window
+
+    # -- session / auth ----------------------------------------------------
+
+    def _ensure_client(self) -> "ZltClient":
+        """Reuse one client (cookie jar) so a successful login persists."""
+        if self._client is None:
+            self._client = ZltClient(HOST, timeout=6.0)
+        return self._client
+
+    def _try_login(self, client: "ZltClient", pw: str) -> str:
+        """Attempt one login. Returns 'ok' | 'bad' | 'locked'.
+
+        Lockout-safe: the caller gates how often this runs. A LockoutError
+        latches self._locked so nothing tries again this session.
+        """
+        try:
+            client.login(pw, encode=self._encode)
+            self._pw = pw
+            return "ok"
+        except LockoutError:
+            self._locked = True
+            return "locked"
+        except LoginError:
+            return "bad"
+        except Exception:  # noqa: BLE001 - network error, treat as not-yet
+            return "bad"
 
     # -- window controls ---------------------------------------------------
 
@@ -104,36 +137,95 @@ class Api:
 
     # -- data --------------------------------------------------------------
 
-    def snapshot(self, full: bool = False) -> dict:
-        """Read-only device snapshot for the UI (anonymous, fast)."""
-        try:
-            c = ZltClient(HOST, timeout=6.0)
-            info = devices.identify(c)
-            ti = devices.true_identity(info)
-            raw = info.raw
-            rsrp = ""
+    def set_password(self, pw: str) -> dict:
+        """User-supplied admin password from the login box. One attempt.
+
+        Each call is a deliberate user action, so it spends one of the five
+        lockout attempts. Returns {ok, locked, error} for the UI.
+        """
+        with self._lock:
+            if self._locked:
+                return {"ok": False, "locked": True, "error": "locked out"}
+            if not pw:
+                return {"ok": False, "locked": False, "error": "empty"}
+            client = self._ensure_client()
+            # Make sure the encode flag is known before hashing the password.
             try:
-                sig = c.get("lte_rsrp")
-                rsrp = str(sig) if sig else ""
-            except Exception:
-                pass
-            snap = {
-                "model": ti.get("model", "ZLT S20"),
-                "device": f"{ti.get('model','?')} / {ti.get('board','?')}",
-                "fw": info.software.firmware or "login for firmware",
-                "apn": raw.get("wan_apn", "") or "unknown",
-                "rsrp": rsrp or "--",
-                "bars": _signal_bars(rsrp),
-                "reachable": bool(info.hardware.cr_version),
-                "status": ("Connected - " + info.signature)
-                if info.hardware.cr_version else "Router unreachable",
+                enc = devices.read_web_config(client).password_encode
+                self._encode = True if enc is None else bool(enc)
+            except Exception:  # noqa: BLE001
+                self._encode = True
+            r = self._try_login(client, pw)
+            return {
+                "ok": r == "ok",
+                "locked": r == "locked",
+                "error": "" if r == "ok" else (
+                    "locked out" if r == "locked" else "wrong password"
+                ),
             }
-            if full:
-                snap["camouflage"] = devices.camouflage_report(info)
-                snap["capabilities"] = devices.resolve_capabilities(info)
-            return snap
-        except Exception as e:  # noqa: BLE001
-            return {"status": f"Error: {e}", "reachable": False}
+
+    def snapshot(self, full: bool = False) -> dict:
+        """Device snapshot for the UI. Logs in opportunistically, lockout-safe.
+
+        Login policy: use a known-good password if we have one; otherwise try
+        the factory default 'admin' exactly ONCE per app run. We never retry
+        defaults, so the five-attempt lockout is reserved for the user's own
+        tries through the login box (:meth:`set_password`).
+        """
+        with self._lock:
+            try:
+                c = self._ensure_client()
+                web = devices.read_web_config(c)
+                if web.password_encode is not None:
+                    self._encode = bool(web.password_encode)
+
+                if not c.logged_in and not self._locked:
+                    if self._pw:
+                        self._try_login(c, self._pw)
+                    elif not self._tried_default:
+                        self._tried_default = True
+                        self._try_login(c, "admin")
+
+                info = devices.identify(c, web)
+                ti = devices.true_identity(info)
+                raw = info.raw
+                rsrp = ""
+                try:
+                    sig = c.get("lte_rsrp")
+                    rsrp = str(sig) if sig else ""
+                except Exception:
+                    pass
+                needs_login = not c.logged_in and not self._locked
+                snap = {
+                    "model": ti.get("model", "ZLT S20"),
+                    "device": f"{ti.get('model','?')} / {ti.get('board','?')}",
+                    "fw": info.software.firmware or (
+                        "login for firmware" if needs_login else "unknown"),
+                    "apn": raw.get("wan_apn", "") or "unknown",
+                    "rsrp": rsrp or "--",
+                    "bars": _signal_bars(rsrp),
+                    "reachable": bool(info.hardware.cr_version),
+                    "authed": c.logged_in,
+                    "needs_login": needs_login,
+                    "locked": self._locked,
+                    "status": self._status(info, c.logged_in),
+                }
+                if full:
+                    snap["camouflage"] = devices.camouflage_report(info)
+                    snap["capabilities"] = devices.resolve_capabilities(info)
+                return snap
+            except Exception as e:  # noqa: BLE001
+                return {"status": f"Error: {e}", "reachable": False}
+
+    def _status(self, info, authed: bool) -> str:
+        if not info.hardware.cr_version:
+            return "Router unreachable"
+        base = "Connected - " + info.signature
+        if self._locked:
+            return base + " (login locked out)"
+        if not authed:
+            return base + " (login for full access)"
+        return base
 
     # -- helpers -----------------------------------------------------------
 
