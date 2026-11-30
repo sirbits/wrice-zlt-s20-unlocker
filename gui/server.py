@@ -79,11 +79,12 @@ def _page(title: str, body: str) -> bytes:
     def on(k):
         return ' class="on"' if k else ''
     side = ('<aside class="side"><div class="side-brand">wrice<span>ZLT S20</span></div>'
-            '<nav><a href="/device"%s>Device</a><a href="/shell"%s>Shell</a>'
+            '<nav><a href="/device"%s>Device</a><a href="/unlock"%s>Unlock</a>'
+            '<a href="/shell"%s>Shell</a>'
             '<a href="/firmware"%s>Firmware</a><a href="/tr069"%s>TR-069</a></nav>'
             '<div class="side-foot">local console</div></aside>'
-            % (on("device" in tl), on("shell" in tl), on("firmware" in tl),
-               on("069" in title or "ACS" in title)))
+            % (on("device" in tl), on("unlock" in tl), on("shell" in tl),
+               on("firmware" in tl), on("069" in title or "ACS" in title)))
     html = ('<!doctype html><html><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>%s</title>%s</head><body>%s<main class="main">%s</main>%s</body></html>'
@@ -391,6 +392,59 @@ async function clearBand(){var d=await post('/api/dev/band',{op:'clear'});mark('
 async function setAnt(){var d=await post('/api/dev/antenna',{only_antenna:document.getElementById('ant').value,lte_txpower:document.getElementById('txp').value});mark('ant_st',d,'applied');}
 async function setLock(){var d=await post('/api/dev/loginlock',{lock_code:document.getElementById('lock').value});mark('lock_st',d,'set');}
 loadStatus();loadBands();
+</script>"""
+
+_UNLOCK = r"""<div class="wrap">
+<h1>Carrier unlock</h1>
+<div class="sub" style="margin:-4px 0 16px">Reads the SIM/network lock state over a root shell and, in one click, clears it so the router accepts any operator's SIM. Works across the ZLT S20 family: lock flags and the unlock password are read from the device, not hardcoded.</div>
+
+<div class="card">
+<div class="cardhead"><h3 style="margin:0">Status</h3><button id="refresh" onclick="loadStatus()">Refresh</button></div>
+<div id="verdict" data-keep style="font:600 18px var(--mono);padding:6px 0 10px">checking...</div>
+<div class="fgrid c3" style="margin-top:4px">
+<div class="field"><label>Operator</label><div style="font:600 13px var(--mono);color:var(--ink)"id="v_op">-</div></div>
+<div class="field"><label>PLMN</label><div style="font:600 13px var(--mono);color:var(--ink)"id="v_plmn">-</div></div>
+<div class="field"><label>SIM state (CPIN)</label><div style="font:600 13px var(--mono);color:var(--ink)"id="v_cpin">-</div></div>
+</div>
+<div class="subpanel" style="margin-top:12px"><div class="mono" id="flags" data-keep style="font-size:12px;color:var(--muted);white-space:pre-wrap">-</div></div>
+</div>
+
+<div class="card">
+<div class="cardhead"><h3 style="margin:0">Unlock</h3></div>
+<div class="sub" style="margin-bottom:12px">Clears <code>tz_lock_sim</code>, <code>use_lock_net</code>, <code>tz_lock_plmn_state</code>, the locked-PLMN list and related flags, then <code>nv save</code>. Idempotent and safe to run when already unlocked.</div>
+<button class="pri" id="btn" onclick="doUnlock()">Unlock (accept any SIM)</button>
+<span id="ust" class="mut" style="margin-left:10px"></span>
+<div class="subpanel" id="steps" data-keep style="margin-top:12px;display:none;font:12px var(--mono);white-space:pre-wrap"></div>
+</div>
+</div>
+<script>
+async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
+function render(s){
+  var v=document.getElementById('verdict');
+  if(s.error){v.textContent='error: '+s.error;v.style.color='var(--bad)';return;}
+  v.textContent=s.verdict;v.style.color=s.locked?'var(--bad)':'var(--ok)';
+  document.getElementById('v_op').textContent=s.operator||'-';
+  document.getElementById('v_plmn').textContent=s.plmn||'-';
+  document.getElementById('v_cpin').textContent=(s.cpin||'-').replace('+CPIN:','').trim()||'-';
+  var fl=s.flags||{};var t=Object.keys(fl).map(function(k){return k+' = '+(fl[k]===''?'(unset)':fl[k]);}).join('\n');
+  document.getElementById('flags').textContent=t+'\nCOPS: '+(s.cops||'-');
+}
+async function loadStatus(){
+  document.getElementById('verdict').textContent='checking...';document.getElementById('verdict').style.color='var(--muted)';
+  var d=await post('/api/unlock/status',{});render(d);
+}
+async function doUnlock(){
+  var b=document.getElementById('btn');b.disabled=true;
+  var u=document.getElementById('ust');u.textContent='unlocking...';u.className='mut';
+  var st=document.getElementById('steps');
+  var d=await post('/api/unlock/do',{});
+  b.disabled=false;
+  if(d.error){u.textContent='failed: '+d.error;u.className='bad';st.style.display='none';render(d);return;}
+  u.textContent=d.ok?'done - unit is open':'ran, but still reports locked';u.className=d.ok?'ok':'bad';
+  st.style.display='';st.textContent=(d.steps||[]).join('\n')+(d.saved?'\n(saved to NV)':'\n(WARNING: nv save failed)');
+  render(d.after||{});
+}
+loadStatus();
 </script>"""
 
 _SHELL = r"""<div class="wrap">
@@ -732,6 +786,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, _page("wrice management", _LANDING))
         elif p == "/device":
             self._send(200, _page("Device controls", _DEVICE))
+        elif p == "/unlock":
+            self._send(200, _page("Carrier unlock", _UNLOCK))
         elif p == "/shell":
             self._send(200, _page("Device shell", _SHELL))
         elif p == "/firmware":
@@ -1188,6 +1244,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._dev_write("antenna", b))
         elif p == "/api/dev/loginlock":
             self._json(self._dev_write("loginlock", b))
+        elif p == "/api/unlock/status":
+            self._json(self._unlock_op(False))
+        elif p == "/api/unlock/do":
+            self._json(self._unlock_op(True))
         elif p == "/api/shell/open":
             self._json(self._shell_open(b))
         elif p == "/api/shell/exec":
@@ -1709,6 +1769,38 @@ class _Handler(BaseHTTPRequestHandler):
                 return {"ok": True, "out": sh.exec(data)}
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": str(e)}
+
+    def _unlock_op(self, do: bool):
+        """Open a short-lived root shell and read (or clear) the SIM lock.
+
+        Self-contained one-click op: it opens its own telnet root shell so it
+        works without the interactive Shell page being connected, and closes it
+        after. Credentials and lock keys are the device's own (family-safe).
+        """
+        from zlts20 import simunlock
+        st = self.state
+        host = st.device_host
+        pw = st.password if st.password is not None else "admin"
+        sh = None
+        try:
+            port = shmod.first_open(host, shmod.TELNET_PORTS)
+            if not port:
+                return {"error": "telnet shell not reachable on the router "
+                        "(open the Shell page and connect/enable it first)"}
+            sh = shmod.open_shell(host, "telnet", username="admin", password=pw)
+            sh.exec("", settle=0.4)  # swallow the login banner
+            probe = sh.exec("id -u", settle=0.6)
+            if "0" not in probe:
+                return {"error": "logged in but not root (check the admin password)"}
+            return simunlock.unlock(sh) if do else simunlock.read_status(sh)
+        except Exception as e:  # noqa: BLE001
+            return {"error": str(e)}
+        finally:
+            try:
+                if sh:
+                    sh.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     def _fw_list(self):
         st = self.state
