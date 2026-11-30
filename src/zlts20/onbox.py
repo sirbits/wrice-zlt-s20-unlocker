@@ -1,0 +1,206 @@
+"""On-box (no-injection) operations over a root shell on the ZLT S20.
+
+Once a root telnet/ssh shell is open (see :func:`zlts20.shell.open_shell`),
+everything the config.bin round-trip was built for can be done directly and
+reversibly on the device. The TR-069 ACS URL lives in a plain NV parameter
+(``tr069_ServerURL``), so pointing this unit at our hosted ACS is one ``nv set``
+plus a ``netcwmpd`` restart - no config.bin crypto, no CGI upload, no AT
+injection.
+
+Verified live 2026-11-30 on firmware 7520MV2.5.0B15P09: the patched unit sent a
+real BOOTSTRAP Inform to our ACS right after ``nv set tr069_ServerURL`` + a
+netcwmpd restart; the original URL was restored afterward.
+
+Ports/daemons on this build (why earlier "patched" notes were wrong):
+  - stock busybox telnetd runs on 4719 (``/sbin/start_telnetd.sh``), not 23
+  - dropbear ssh runs on 8357, not 22
+  - the app's bundled busybox telnetd is what listens on 23
+  - netcwmpd (the CPE's own CWMP/TR-069 client) is a child of init (PPid 1) and
+    is NOT respawned, so a plain kill + relaunch is a clean restart.
+
+The device busybox is minimal (no base64 / nc / od applets), which is why the
+app bundles its own full busybox; :func:`pull_file` uses that bundled busybox's
+httpd to serve a file off the device so the PC fetches it over HTTP - reliable
+for large files that raw telnet streaming truncates.
+"""
+
+from __future__ import annotations
+
+import time
+import urllib.request
+from typing import Dict, List, Optional
+
+NV = "/bin/nv"
+CWMP_BIN = "/bin/netcwmpd"
+BUNDLED_BUSYBOX = "/tmp/busybox"
+
+# TR-069 NV params we read/write (names as they appear in the NV cfg file).
+TR069_URL = "tr069_ServerURL"
+TR069_CR_USER = "tr069_ConnectionRequestUname"
+TR069_CR_PASS = "tr069_ConnectionRequestPassword"
+TR069_PERIODIC = "tr069_PeriodicInformEnable"
+TR069_INTERVAL = "tr069_PeriodicInformInterval"
+TR069_APP_ENABLE = "tr069_app_enable"
+TR069_READ_KEYS = (TR069_URL, TR069_CR_USER, TR069_CR_PASS, TR069_PERIODIC,
+                   TR069_INTERVAL, TR069_APP_ENABLE)
+
+
+# -- shell helpers ---------------------------------------------------------
+
+def _cap(sh, cmd: str, settle: float = 0.6) -> str:
+    """Run `cmd` and return only its output, free of command echo and prompt.
+
+    Telnet echoes the typed line and appends a shell prompt; wrapping the real
+    command between unique markers lets us slice out exactly its stdout/stderr.
+    """
+    beg, end = "__ZB_%d__" % (time.time() * 1000), "__ZE__"
+    raw = sh.exec("echo %s; %s; echo %s" % (beg, cmd, end), settle=settle)
+    if beg in raw and end in raw:
+        raw = raw.split(beg, 1)[1].rsplit(end, 1)[0]
+    # Drop any line that is just the echoed marker command.
+    lines = [l for l in raw.splitlines() if beg not in l and "echo %s" % end not in l]
+    return "\n".join(lines).strip("\r\n")
+
+
+def nv_get(sh, name: str) -> str:
+    """Read one NV parameter (empty string if unset)."""
+    return _cap(sh, "%s get %s" % (NV, name)).strip()
+
+
+def nv_set(sh, name: str, value: str) -> None:
+    """Set one NV parameter in the live config (RAM; not persisted until save)."""
+    _cap(sh, "%s set %s=%s" % (NV, name, value))
+
+
+def nv_save(sh) -> str:
+    """Persist the live NV config to flash (survives reboot). Use with care."""
+    return _cap(sh, "%s save" % NV)
+
+
+# -- TR-069 / ACS ----------------------------------------------------------
+
+def read_tr069(sh) -> Dict[str, str]:
+    """Current TR-069 NV params of interest."""
+    return {k: nv_get(sh, k) for k in TR069_READ_KEYS}
+
+
+def restart_cwmp(sh) -> Dict[str, str]:
+    """Restart netcwmpd so it re-reads the ACS URL and sends an Inform now.
+
+    netcwmpd is launched by rc as ``netcwmpd &`` under init with no supervisor,
+    so killing it will NOT auto-respawn; we relaunch it ourselves.
+    """
+    _cap(sh, "kill $(pidof %s) 2>/dev/null; sleep 1; %s >/dev/null 2>&1 &"
+         % (CWMP_BIN.rsplit("/", 1)[-1], CWMP_BIN), settle=2.5)
+    pid = _cap(sh, "pidof %s" % CWMP_BIN.rsplit("/", 1)[-1]).strip()
+    return {"pid": pid, "running": bool(pid)}
+
+
+def point_acs(sh, acs_url: str, *, cr_user: str = "zlts20",
+              cr_pass: str = "zlts20", interval: int = 60,
+              enable_periodic: bool = True, save: bool = False,
+              restart: bool = True) -> Dict:
+    """Point this unit's CWMP client at `acs_url`. The whole no-injection path.
+
+    Sets tr069_ServerURL (+ connection-request creds + periodic-inform), then
+    restarts netcwmpd to fire an Inform immediately. ``save=False`` (default)
+    leaves it in RAM only, so a reboot reverts to the factory ACS - the safe,
+    reversible default; pass ``save=True`` to persist.
+
+    Returns {"before","after","restart","saved","acs_url"}.
+    """
+    if not acs_url or not acs_url.strip():
+        raise ValueError("acs_url required, e.g. http://192.168.1.152:8720/cwmp")
+    before = read_tr069(sh)
+    nv_set(sh, TR069_URL, acs_url.strip())
+    if cr_user is not None:
+        nv_set(sh, TR069_CR_USER, cr_user)
+    if cr_pass is not None:
+        nv_set(sh, TR069_CR_PASS, cr_pass)
+    if enable_periodic:
+        nv_set(sh, TR069_PERIODIC, "1")
+        nv_set(sh, TR069_INTERVAL, str(int(interval)))
+    saved = nv_save(sh) if save else ""
+    rst = restart_cwmp(sh) if restart else {}
+    return {"before": before, "after": read_tr069(sh), "restart": rst,
+            "saved": bool(save), "acs_url": acs_url.strip()}
+
+
+def restore_acs(sh, original_url: str, *, save: bool = False,
+                restart: bool = True) -> Dict:
+    """Put the ACS URL back (e.g. the factory value captured in point_acs.before)."""
+    nv_set(sh, TR069_URL, original_url)
+    saved = nv_save(sh) if save else ""
+    rst = restart_cwmp(sh) if restart else {}
+    return {"acs_url": original_url, "saved": bool(save), "restart": rst}
+
+
+# -- daemons ---------------------------------------------------------------
+
+_DAEMONS = ("netcwmpd", "goahead", "telnetd", "dropbear", "adbd")
+
+
+def daemons(sh) -> Dict[str, Dict]:
+    """Which shell/management daemons are running, with pids."""
+    ps = _cap(sh, "ps")
+    out: Dict[str, Dict] = {}
+    for name in _DAEMONS:
+        pids = [ln.split()[0] for ln in ps.splitlines()
+                if name in ln and "grep" not in ln and ln.split()[:1]
+                and ln.split()[0].isdigit()]
+        out[name] = {"running": bool(pids), "pids": pids}
+    return out
+
+
+def enable_telnet(sh, port: int = 4719) -> Dict:
+    """Start the stock telnetd on its real port (4719) from an existing shell.
+
+    No injection, no reboot: with a root shell we just run the vendor's own
+    enable script. Reversible (kill the telnetd pid, or reboot).
+    """
+    _cap(sh, "/sbin/start_telnetd.sh 2>/dev/null || telnetd -p %d" % port,
+         settle=1.5)
+    pids = daemons(sh)["telnetd"]["pids"]
+    return {"port": port, "telnetd_pids": pids, "running": bool(pids)}
+
+
+# -- file pull (bundled-busybox httpd) -------------------------------------
+
+def pull_file(sh, our_ip_unused: str, remote_path: str, local_path: str, *,
+              busybox: str = BUNDLED_BUSYBOX, port: int = 8081,
+              device_host: str = "192.168.1.1", timeout: float = 20.0) -> Dict:
+    """Pull a file off the device by serving it over the bundled busybox httpd.
+
+    The device busybox lacks base64/nc, and raw telnet streaming truncates big
+    binaries, so instead we start the FULL bundled busybox's httpd in the file's
+    directory on the device and fetch it from the PC over HTTP. httpd is killed
+    afterwards. `our_ip_unused` is kept for signature stability (the PC reaches
+    the device, not the other way, so our IP isn't needed here).
+    """
+    import posixpath
+    d = posixpath.dirname(remote_path) or "/"
+    base = posixpath.basename(remote_path)
+    # Start httpd rooted at the file's directory, capturing ONLY its pid - a
+    # plain `pidof busybox` would also match the bundled busybox telnetd that is
+    # serving this very shell, so never kill by name here.
+    pid = _cap(sh, "%s httpd -p %d -h %s & echo HTTPD_PID=$!"
+               % (busybox, port, d), settle=1.0)
+    httpd_pid = ""
+    for ln in pid.splitlines():
+        if ln.startswith("HTTPD_PID="):
+            httpd_pid = ln.split("=", 1)[1].strip()
+    try:
+        url = "http://%s:%d/%s" % (device_host, port, base)
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            data = r.read()
+        with open(local_path, "wb") as f:
+            f.write(data)
+        ok = True
+        err = ""
+    except Exception as e:  # noqa: BLE001
+        ok, err, data = False, str(e), b""
+    finally:
+        if httpd_pid:
+            _cap(sh, "kill %s 2>/dev/null; true" % httpd_pid, settle=0.8)
+    return {"ok": ok, "bytes": len(data), "local": local_path,
+            "remote": remote_path, "error": err}

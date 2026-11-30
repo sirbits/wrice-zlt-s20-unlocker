@@ -117,6 +117,38 @@ def cmd_usb(args) -> int:
     return 0
 
 
+def cmd_onbox(args) -> int:
+    """No-injection on-box ops over a root shell (nv/ACS/daemons/pull).
+
+    Opens a telnet shell (auto-detects port 23 bundled / 4719 stock) and runs
+    the requested operation directly on the device. No web login needed.
+    """
+    from . import shell as sh_mod
+    from . import onbox
+    sh = sh_mod.open_shell(args.host, transport=args.transport,
+                           password=args.shell_pass, username=args.user)
+    try:
+        if args.onbox_cmd == "tr069":
+            print(json.dumps(onbox.read_tr069(sh), indent=2))
+        elif args.onbox_cmd == "daemons":
+            print(json.dumps(onbox.daemons(sh), indent=2))
+        elif args.onbox_cmd == "enable-telnet":
+            print(json.dumps(onbox.enable_telnet(sh, port=args.port), indent=2))
+        elif args.onbox_cmd == "point-acs":
+            res = onbox.point_acs(sh, args.url, cr_user=args.cr_user,
+                                  cr_pass=args.cr_pass, interval=args.interval,
+                                  save=args.save, restart=not args.no_restart)
+            print(json.dumps(res, indent=2))
+        elif args.onbox_cmd == "pull":
+            print(json.dumps(onbox.pull_file(sh, "", args.remote, args.local,
+                                             device_host=args.host), indent=2))
+        else:
+            print("unknown onbox command", file=sys.stderr); return 1
+    finally:
+        sh.close()
+    return 0
+
+
 def cmd_config(args) -> int:
     """Offline config.bin tools (decode / encode / point-acs). No device I/O.
 
@@ -204,6 +236,26 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--cr-pass", default="zlts20")
     pa.add_argument("--interval", type=int, default=60)
     cf.set_defaults(func=cmd_config)
+
+    # onbox: no-injection on-box ops over a root shell
+    ob = sub.add_parser("onbox", help="on-box ops over a root shell (nv/ACS/daemons/pull)")
+    ob.add_argument("--transport", default="telnet", choices=["telnet", "ssh"])
+    ob.add_argument("--shell-pass", default="", help="shell password (usually none)")
+    osub = ob.add_subparsers(dest="onbox_cmd", required=True)
+    osub.add_parser("tr069", help="read current TR-069 NV params")
+    osub.add_parser("daemons", help="which shell/mgmt daemons are running")
+    oet = osub.add_parser("enable-telnet", help="start stock telnetd (4719), no injection/reboot")
+    oet.add_argument("--port", type=int, default=4719)
+    op = osub.add_parser("point-acs", help="point this unit's CWMP client at our ACS (nv set)")
+    op.add_argument("--url", required=True, help="http://<PC-LAN-IP>:8720/cwmp")
+    op.add_argument("--cr-user", default="zlts20")
+    op.add_argument("--cr-pass", default="zlts20")
+    op.add_argument("--interval", type=int, default=60)
+    op.add_argument("--save", action="store_true", help="persist to flash (default: RAM only, reboot reverts)")
+    op.add_argument("--no-restart", action="store_true", help="don't restart netcwmpd")
+    opl = osub.add_parser("pull", help="pull a file off the device via bundled-busybox httpd")
+    opl.add_argument("remote"); opl.add_argument("local")
+    ob.set_defaults(func=cmd_onbox)
 
     return p
 

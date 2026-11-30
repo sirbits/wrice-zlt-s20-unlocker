@@ -26,8 +26,18 @@ from typing import Dict, Optional
 from .client import ZltClient
 
 SECURE_GOFORM = "TZ_CMD_SECURE_LOGIN"
-TELNET_PORT = 23
-SSH_PORT = 22
+# Real ports on this firmware (verified live 2026-11-30):
+#   - stock busybox telnetd: 4719 (started by /sbin/start_telnetd.sh)
+#   - dropbear ssh:          8357
+#   - the app's BUNDLED busybox telnetd: 23
+#   - adbd:                  5555
+# Earlier sessions probed only 23/22 and wrongly concluded the shell was
+# "patched out". Probe the real ports, preferring our bundled telnetd on 23.
+TELNET_PORTS = (23, 4719)
+SSH_PORTS = (8357, 22)
+TELNET_PORT = 23          # bundled busybox telnetd (preferred)
+STOCK_TELNET_PORT = 4719  # vendor telnetd
+SSH_PORT = 8357           # dropbear
 ADB_PORT = 5555
 
 
@@ -71,6 +81,14 @@ def set_secure(
     )
 
 
+def first_open(host: str, ports, timeout: float = 2.0) -> Optional[int]:
+    """Return the first reachable port from `ports`, or None."""
+    for p in ports:
+        if probe_port(host, p, timeout=timeout):
+            return p
+    return None
+
+
 def probe_port(host: str, port: int, timeout: float = 2.0) -> bool:
     try:
         s = socket.create_connection((host, port), timeout=timeout)
@@ -99,6 +117,7 @@ def enable_shell(
          "error": str}
     """
     out = {"flagged": False, "telnet_open": False, "ssh_open": False,
+           "telnet_port": None, "ssh_port": None,
            "needs_reboot": False, "transport": None, "error": ""}
     try:
         set_secure(client, telnet=True, ssh=True if ssh else None)
@@ -109,10 +128,14 @@ def enable_shell(
 
     deadline = time.time() + wait
     while time.time() < deadline:
-        if not out["telnet_open"] and probe_port(host, TELNET_PORT):
-            out["telnet_open"] = True
-        if ssh and not out["ssh_open"] and probe_port(host, SSH_PORT):
-            out["ssh_open"] = True
+        if not out["telnet_open"]:
+            p = first_open(host, TELNET_PORTS)
+            if p:
+                out["telnet_open"], out["telnet_port"] = True, p
+        if ssh and not out["ssh_open"]:
+            p = first_open(host, SSH_PORTS)
+            if p:
+                out["ssh_open"], out["ssh_port"] = True, p
         if out["telnet_open"] or (ssh and out["ssh_open"]):
             break
         time.sleep(1.0)
@@ -317,12 +340,14 @@ def open_shell(host: str, transport: str = "telnet", *, password: str = "",
     """
     if transport == "ssh":
         import paramiko  # optional dependency
+        port = first_open(host, SSH_PORTS) or SSH_PORT
         cli = paramiko.SSHClient()
         cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        cli.connect(host, port=SSH_PORT, username=username, password=password,
+        cli.connect(host, port=port, username=username, password=password,
                     timeout=6, allow_agent=False, look_for_keys=False)
         return _ParamikoShell(cli)
-    t = TelnetShell(host)
+    port = first_open(host, TELNET_PORTS) or TELNET_PORT
+    t = TelnetShell(host, port=port)
     t.connect(username=username, password=password)
     return t
 

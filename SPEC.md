@@ -14,43 +14,41 @@ only, no co-author. No em dash.
 - amt [done, read-only+guarded]: engineering MODE (not AT); switch disabled.
 - cli [done]: ping/identify/info/dump/get/amt/usb.
 - gui [in progress]: see below.
-- shell [code done; blocked on THIS firmware]: enable daemons via
-  goformId=TZ_CMD_SECURE_LOGIN (telnetdEnable/dropbearEnable/adbEnable). The
-  flag PERSISTS (reads back 'y') but VERIFIED on the live unit: no daemon binds
-  on WiFi/LAN even after REBOOT_DEVICE (telnet 23, ssh 22, adb 5555 all closed).
-  The vendor patched the LAN-side daemon start. So on this build the shell needs
-  either (a) AT injection via send_at_tools (url=<AT cmd>) - the engineers'
-  workaround, exact AT string needs a USB capture (not shipped), or (b) the USB/
-  diag interface (daemon may bind there, not LAN). Code supports flag + reboot
-  (reliable on UNpatched builds) and the injection fallback.
-- tr069 [done]: app hosts a real CWMP ACS (zlts20/acs.py): Inform/InformResponse,
-  GetParameterValues/SetParameterValues, and the Download RPC (file-push: the CPE
-  fetches a file the app hosts at /files/<name> and applies it as root - the
-  clean way to push busybox/config, no injection/CGI). NOTE this firmware exposes
-  NO tr069 write goform, so the router's ACS URL cannot be set via the web API
-  here. The ACS serves any CPE already pointed at it.
-- config.bin ACS-pointing [BLOCKED - verified live 2026-11-30]: plan was edit
-  ManagementServer.URL in config.bin (mkst/zte-config-utility crypto) + upload via
-  config-restore CGI + reboot. Blocked on the device, NOT the crypto:
-  (1) NO config export/backup endpoint. service.js (the whole web API) has no
-      config dump; /romfile.cfg, /config.bin, proc_get cmd=backup_config etc all
-      miss (SPA index fallback or "invalid cmd"). So we cannot download the
-      current config.bin to back up first OR to confirm which ZTE crypto variant
-      this build uses (payload type/AES key+IV are per-device, read from the
-      firmware's dataprotocol file - needs a shell we don't have).
-  (2) NO config import. service.js has zero multipart/file-upload/cgi code; the
-      only config goform is TZ_START_CONFIG_UPDATE (startConfigUpdate) = a plain
-      apply TRIGGER with no file. The /cgi-bin/ dispatcher exists but every path
-      returns the same "NOT POST REQUEST" (GET) / "Bad state" (wrong POST): it
-      routes POSTs by content, and the field names/structure are NOT derivable
-      from any UI asset. Firing blind multipart guesses = guessing writes at the
-      device, which is forbidden. So STOP, documented. Unblock = a config.bin
-      sample via shell/USB (to pin the crypto) AND a USB capture of the vendor
-      tool's restore POST (to pin the upload fields) - same capture gap as the
-      AT-injection string. zlts20/config_bin.py ships the OFFLINE crypto + edit
-      (decrypt/edit/re-encrypt a config.bin you already have) so the moment a
-      sample + endpoint land, the round-trip is ready; it will NOT POST to the
-      live unit without a confirmed endpoint+fields.
+- shell [SOLVED - live 2026-11-30]: a root shell IS reachable; prior "patched"
+  note was wrong - it probed only 23/22. REAL ports on this build: stock telnetd
+  4719 (/sbin/start_telnetd.sh runs telnetd -p 4719), dropbear ssh 8357, our
+  BUNDLED busybox telnetd 23, adbd 5555. Drops straight to root BusyBox (ash),
+  no login, uid=0. shell.py probes TELNET_PORTS=(23,4719)/SSH_PORTS=(8357,22)
+  and open_shell auto-detects. Flag path (TZ_CMD_SECURE_LOGIN) + AT-injection
+  fallback kept for other builds. From an open shell, onbox.enable_telnet starts
+  stock telnetd with no injection/reboot.
+- tr069 [SOLVED - live Inform 2026-11-30]: app hosts a real CWMP ACS
+  (zlts20/acs.py) on 0.0.0.0:8720 POST /cwmp. The no-injection, no-config.bin
+  way to point THIS patched unit at our ACS: over the root shell, the ACS URL is
+  a plain NV param (nv get/set tr069_ServerURL). onbox.point_acs sets
+  tr069_ServerURL + connection-request creds + PeriodicInform, then restarts
+  netcwmpd (kill $(pidof netcwmpd); netcwmpd & - it is a child of init, PPid 1,
+  not respawned). Default leaves it in RAM only (no nv save) so a reboot reverts;
+  --save persists. VERIFIED: patched unit sent a real BOOTSTRAP Inform to our ACS
+  (OUI 98A942, ProductClass ZLT S20); original URL restored after. The web API
+  still exposes NO tr069 write goform; the shell path is how we set it.
+- config.bin ACS-pointing [SUPERSEDED by the shell path; offline tooling kept]:
+  with a root shell the on-box nv set is the clean route, so no config.bin
+  upload is needed. goahead recon showed config import is a configupdate.zip (not
+  raw config.bin) via websCgiHandler/UPLOAD_FILENAME, and export is
+  export_sys_config.bin - left unused. zlts20/config_bin.py (offline ZTE crypto +
+  edit/round-trip, self-test passes) is retained for off-box config.bin work.
+- onbox [done - live]: zlts20/onbox.py = no-injection on-box ops over a root
+  shell: nv_get/set/save, read_tr069, point_acs/restore_acs, restart_cwmp,
+  daemons, enable_telnet, pull_file. CLI: zlts20 onbox tr069|daemons|
+  enable-telnet|point-acs|pull. Marker-wrapped command capture strips telnet
+  echo/prompt noise.
+- busybox limitation: the device busybox is minimal (NO base64/nc/od), so raw
+  telnet can't transfer big binaries and we BUNDLE a full busybox (lands at
+  /tmp/busybox, gone on reboot). pull_file serves the target via the bundled
+  busybox httpd and fetches over HTTP (goahead pulled this way, 336272 bytes).
+  Must kill the httpd by its captured pid, never pidof busybox (that would also
+  kill the bundled telnetd serving the shell on 23).
 - firmware dump [done]: over an open shell, parse /proc/mtd, stream partitions
   out as base64 (zlts20/firmware.py).
 - mgmt server [done]: gui/server.py hosts shell terminal + ACS console in the
