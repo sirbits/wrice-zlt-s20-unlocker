@@ -44,22 +44,27 @@ _UNLOCK_SET = [
 ]
 
 # Variant names seen on other firmware in the family - set only if they exist.
+# The orange_* keys are the operator-specific lock on newer builds (e.g. the
+# 7520V3SC DEMO firmware), alongside the tz_* ones.
 _VARIANT_SET = [
     ("sim_lock_enable", "0"),
     ("simlock", "0"),
     ("netlock_enable", "no"),
     ("tz_lock_imsi_state", "0"),
     ("LOCK_CELL_STATE", "0"),
+    ("orange_lock_plmn_state", "no"),
+    ("tz_lock_band_state", "no"),
 ]
 
 # Keys whose value decides whether the unit is currently locked.
 _LOCK_FLAGS = (
     "tz_lock_sim", "use_lock_net", "tz_lock_plmn_state", "tz_lock_plmn_list",
-    "sim_lock_enable", "simlock", "netlock_enable",
+    "sim_lock_enable", "simlock", "netlock_enable", "orange_lock_plmn_state",
 )
 
 # Where the vendor unlock password may live (read, never hardcoded).
-_PWD_KEYS = ("tz_unlock_plmn_pwd", "unlock_plmn_pwd", "nck", "zunlock_pwd")
+_PWD_KEYS = ("tz_unlock_plmn_pwd", "unlock_plmn_pwd", "orange_unlock_plmn_pwd",
+             "nck", "zunlock_pwd")
 
 
 def _clean(raw: str, cmd: str) -> str:

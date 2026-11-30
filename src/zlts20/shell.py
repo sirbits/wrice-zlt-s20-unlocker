@@ -289,12 +289,18 @@ def _ends_with_prompt(buf: bytearray) -> bool:
 class TelnetShell:
     """Minimal line-oriented telnet shell. Refuses all option negotiation."""
 
-    def __init__(self, host: str, port: int = TELNET_PORT, timeout: float = 6.0):
+    def __init__(self, host: str, port: int = TELNET_PORT, timeout: float = 6.0,
+                 source_ip: Optional[str] = None):
         self.host, self.port, self.timeout = host, port, timeout
+        # source_ip pins the egress interface - needed when a second unit over
+        # USB-RNDIS shares 192.168.1.1 with the Wi-Fi unit (bind to the RNDIS IP).
+        self.source_ip = source_ip
         self.sock: Optional[socket.socket] = None
 
     def connect(self, username: str = "root", password: str = "") -> str:
-        self.sock = socket.create_connection((self.host, self.port), self.timeout)
+        src = (self.source_ip, 0) if self.source_ip else None
+        self.sock = socket.create_connection((self.host, self.port), self.timeout,
+                                             source_address=src)
         self.sock.settimeout(self.timeout)
         banner = self._read(1.5)
         low = banner.lower()
