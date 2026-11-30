@@ -20,20 +20,24 @@
   }
   *{box-sizing:border-box}
   html,body{margin:0;height:100%;overflow:hidden;background:transparent}
+  /* The window is frameless + transparent, so DWM corner rounding is ignored
+     (layered windows). Round the body's own translucent fill instead: the area
+     outside the radius stays fully transparent, so the WINDOW looks rounded. */
   body{
     font:12px/1.35 var(--sans); color:var(--ink);
     -webkit-user-select:none; user-select:none;
     display:grid; grid-template-columns:1fr var(--rail); gap:var(--gap);
     padding:var(--gap);
+    border-radius:13px;
     background:linear-gradient(160deg,rgba(253,250,247,.80) 0%,rgba(248,239,232,.80) 55%,rgba(243,228,218,.80) 100%);
   }
   :root[data-theme="dark"] body{background:linear-gradient(160deg,rgba(36,32,25,.82),rgba(30,26,24,.82))}
 
   /* ---- left: main display column ---- */
-  /* 8px matches the window frame's Win11 DWM rounded corner (set in app.py),
-     so the outer frame and the inner panel share one radius. */
+  /* 11px = body radius (13) minus the 2px gap, so the inner panel corner nests
+     concentrically inside the rounded window edge. */
   .main{
-    background:var(--paper); border:1px solid var(--line); border-radius:8px;
+    background:var(--paper); border:1px solid var(--line); border-radius:11px;
     display:flex; flex-direction:column; overflow:hidden;
   }
   .hdr{
