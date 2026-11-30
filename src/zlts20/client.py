@@ -232,6 +232,27 @@ class ZltClient:
             )
         raise LoginError(f"login failed: result={result!r} ({data})")
 
+    def login_auto(
+        self, passwords, username: str = "admin", *, encode: bool = True
+    ) -> bool:
+        """Try candidate passwords in order; stop at the first success.
+
+        Lockout-safe: it stops on success and on a lockout, and you should pass
+        few candidates (e.g. the device default 'admin') so you stay under
+        MAX_LOGIN_COUNT=5. Returns True if logged in, False if all failed.
+        """
+        for pw in passwords:
+            if not pw:
+                continue
+            try:
+                self.login(pw, username=username, encode=encode)
+                return True
+            except LockoutError:
+                raise
+            except LoginError:
+                continue
+        return False
+
     def change_password(self, old: str, new: str, username: str = "admin") -> None:
         """Change the UI password (goformId=CHANGE_PASSWORD)."""
         random_login = self.get_random_login()

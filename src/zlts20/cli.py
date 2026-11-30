@@ -110,6 +110,13 @@ def cmd_amt(args) -> int:
     return 0
 
 
+def cmd_usb(args) -> int:
+    """USB detection path: list serial ports, flag ZTE, AT-identify (read-only)."""
+    from . import usb
+    print(json.dumps(usb.identify_usb(args.port), indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="zlts20", description=__doc__)
     p.add_argument("--host", default="192.168.1.1")
@@ -133,6 +140,10 @@ def build_parser() -> argparse.ArgumentParser:
     am = sub.add_parser("amt", help="read-only AMT/engineering-mode status")
     am.add_argument("--anon", action="store_true", help="skip login")
     am.set_defaults(func=cmd_amt)
+
+    up = sub.add_parser("usb", help="USB detection path (serial ports, ZTE, AT id)")
+    up.add_argument("--port", default=None, help="serial port to AT-identify")
+    up.set_defaults(func=cmd_usb)
 
     return p
 

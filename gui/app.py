@@ -130,24 +130,43 @@ class Api:
     def snapshot(self, full: bool = False) -> dict:
         try:
             c = ZltClient(HOST, timeout=6.0)
-            info = devices.identify(c)
+            web = devices.read_web_config(c)
+            info = devices.identify(c, web=web)
             ti = devices.true_identity(info)
-            rsrp = ""
+
+            # Auto-login with the device default(s), using the scheme the
+            # device declares. Lockout-safe: at most these few candidates.
+            encode = True if web.password_encode is None else web.password_encode
+            candidates = [os.environ.get("ZLT_PASSWORD"), "admin"]
+            authed = False
             try:
-                sig = c.get("lte_rsrp")
-                rsrp = str(sig) if sig else ""
+                authed = c.login_auto(candidates, encode=encode)
             except Exception:
-                pass
+                authed = False
+
+            rsrp, apn, fw = "", "", info.software.firmware
+            if authed:
+                try:
+                    rsrp = str(c.get("lte_rsrp") or "")
+                    apn = str(c.get("wan_apn") or "")
+                    fw = str(c.get("wa_inner_version") or "") or fw
+                except Exception:
+                    pass
+
+            reach = bool(info.hardware.cr_version)
             snap = {
                 "model": ti.get("model", "ZLT S20"),
                 "device": f"{ti.get('model','?')} / {ti.get('board','?')}",
-                "fw": info.software.firmware or "login for firmware",
-                "apn": info.raw.get("wan_apn", "") or "unknown",
+                "fw": fw or ("S20 (login failed)" if reach else "--"),
+                "apn": apn or info.raw.get("wan_apn", "") or "unknown",
                 "rsrp": rsrp or "--",
                 "bars": _signal_bars(rsrp),
-                "reachable": bool(info.hardware.cr_version),
-                "status": (info.signature if info.hardware.cr_version
-                           else "Router unreachable"),
+                "reachable": reach,
+                "authed": authed,
+                "status": (
+                    ("Connected" if authed else "Reachable (login failed)")
+                    + " - " + info.signature
+                ) if reach else "Router unreachable",
             }
             if full:
                 snap["camouflage"] = devices.camouflage_report(info)

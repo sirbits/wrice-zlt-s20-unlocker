@@ -51,6 +51,17 @@ never stored. Login uses the firmware's algorithm
 and a `get_token` CSRF token. **Five failed logins lock the account**
 (`MAX_LOGIN_COUNT=5`); the client makes one attempt per `login()` call.
 
+## Two detection paths: WiFi and USB
+
+The device can be reached two ways, and the toolkit supports both:
+
+- **WiFi / HTTP** (`zlts20.client`, the default): the welink web API on
+  `192.168.1.1`. Login, reads, and config writes go here.
+- **USB** (`zlts20.usb`): the modem's serial/diagnostic COM ports (also where
+  AMT / engineering mode lives). Read-only: it enumerates serial ports, flags
+  ZTE ones (USB VID `19D2`), and reads identity with harmless AT commands
+  (`zlts20 usb`). Needs `pip install pyserial`.
+
 ## Device detection (industry-standard, two-axis)
 
 These routers do not have one "model" that tells you how to talk to them. The

@@ -37,6 +37,16 @@ Therefore the toolkit:
 zlts20 amt status        # read-only: current modem/engineering state
 ```
 
+## The vendor AmtTool (not used here)
+
+A vendor `AmtTool.exe` exists for switching AMT. It is a Qt Windows GUI packed
+with **Enigma Protector** (which is why antivirus flags it), and it reaches the
+modem by enumerating USB serial ports (`SetupDiGetClassDevs`). Because it is
+packed, its AMT wire protocol is encrypted and cannot be read statically. This
+project does **not** run, bundle, or ship that binary. Our USB path
+(`zlts20.usb`) instead uses standard ZTE knowledge: enumerate serial ports,
+match ZTE USB VID `19D2`, and read identity with harmless AT commands.
+
 ## Status / to verify
 
 - Confirm whether `S20_1.13.6` exposes `work_mode` / modem composition over the

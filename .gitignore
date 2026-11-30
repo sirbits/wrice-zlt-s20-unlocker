@@ -12,3 +12,8 @@ dumps/
 .env
 
 *.spec
+
+# never commit the flagged AMT binary
+AmtTool.zip
+AmtTool/
+*.exe
