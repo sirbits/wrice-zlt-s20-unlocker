@@ -70,9 +70,12 @@ class _State:
 
 
 def _page(title: str, body: str) -> bytes:
+    tl = title.lower()
     nav = ('<div class="topbar"><span class="brand">wrice <b>//</b> ZLT S20</span>'
-           '<nav><a href="/shell"%s>shell</a><a href="/tr069"%s>tr-069</a></nav></div>'
-           % (' class="on"' if "shell" in title.lower() else "",
+           '<nav><a href="/device"%s>device</a><a href="/shell"%s>shell</a>'
+           '<a href="/tr069"%s>tr-069</a></nav></div>'
+           % (' class="on"' if "device" in tl else "",
+              ' class="on"' if "shell" in tl else "",
               ' class="on"' if "069" in title or "ACS" in title else ""))
     html = ('<!doctype html><html><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -229,10 +232,85 @@ td code,code{font-family:var(--mono);background:var(--panel2);color:var(--accent
 details summary{color:var(--muted);cursor:pointer;font-size:12px}
 .kbd{font:11px var(--mono);background:var(--panel2);border:1px solid var(--line2);border-radius:4px;padding:1px 6px;color:var(--muted)}
 .pill{display:inline-block;font:600 11px var(--sans);padding:3px 10px;border-radius:999px;border:1px solid var(--line2);color:var(--muted);background:var(--panel2)}
-::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#d9ccbd;border-radius:6px}::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#d9ccbd}::-webkit-scrollbar-track{background:transparent}
+/* web console = square corners (app window stays rounded; that is separate) */
+.card,button,a.btn,input,select,textarea,.tag,.pill,pre,#term,code,.kbd,.topbar nav a,#term canvas{border-radius:0 !important}
 </style>"""
 
-_LANDING = r"""<div class="wrap"><h1>Console</h1><div class="grid"><a class="card" href="/shell" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device shell</h3><div style="font-weight:600;color:var(--ink)">Root terminal, firmware dump</div></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">TR-069 / ACS</h3><div style="font-weight:600;color:var(--ink)">CWMP ACS, point device</div></a></div></div>"""
+_LANDING = r"""<div class="wrap"><h1>Console</h1><div class="grid"><a class="card" href="/device" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device controls</h3><div style="font-weight:600;color:var(--ink)">APN, network mode, operator, band, antenna</div></a><a class="card" href="/shell" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device shell</h3><div style="font-weight:600;color:var(--ink)">Root terminal, firmware dump</div></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">TR-069 / ACS</h3><div style="font-weight:600;color:var(--ink)">CWMP ACS, point device</div></a></div></div>"""
+
+_DEVICE = r"""<div class="wrap">
+<div class="row" style="justify-content:space-between;margin:22px 0 14px">
+<h1 style="margin:0">Device</h1>
+<div class="row"><span id="dst" class="sub" style="margin:0"></span>
+<button class="pri" onclick="loadStatus()">Refresh</button></div></div>
+
+<div class="card pad0" style="padding:0">
+<table id="stat"><tr><td class="sub" style="padding:14px">Press Refresh to read the device.</td></tr></table></div>
+
+<div class="grid">
+<div class="card"><h3>APN</h3>
+<div class="row"><input id="apn_name" placeholder="profile name" style="min-width:130px">
+<input id="apn_apn" placeholder="apn (e.g. internet)" style="min-width:150px"></div>
+<div class="row" style="margin-top:8px"><select id="apn_auth"><option value="0">no auth</option><option value="1">PAP</option><option value="2">CHAP</option></select>
+<input id="apn_user" placeholder="user (optional)" style="min-width:110px">
+<input id="apn_pass" placeholder="pass (optional)" style="min-width:110px"></div>
+<div class="row" style="margin-top:10px"><button class="pri" onclick="setApn()">Apply APN</button><span id="apn_st" class="sub" style="margin:0"></span></div></div>
+
+<div class="card"><h3>Network mode</h3>
+<div class="row"><select id="bearer"><option value="NETWORK_auto">Auto (2G/3G/4G)</option>
+<option value="Only_LTE">LTE only</option><option value="Only_WCDMA">3G only</option><option value="Only_GSM">2G only</option></select>
+<button class="pri" onclick="setBearer()">Apply</button><span id="bearer_st" class="sub" style="margin:0"></span></div></div>
+</div>
+
+<div class="card"><h3>Operator</h3>
+<div class="row"><button onclick="scanNet()">Scan operators</button>
+<select id="plmn" style="min-width:220px"><option value="">(scan first)</option></select>
+<input id="rat" placeholder="RAT (7=LTE)" value="7" style="max-width:120px">
+<button class="pri" onclick="selNet()">Select</button><span id="net_st" class="sub" style="margin:0"></span></div>
+<div id="scanres" class="sub" style="margin-top:8px"></div></div>
+
+<div class="grid">
+<div class="card"><h3>Band lock</h3>
+<div class="row"><button onclick="getBand()">Read state</button>
+<input id="band_list" placeholder="LTE bands CSV (e.g. 3,7,20)" style="min-width:180px"></div>
+<div class="row" style="margin-top:8px"><button class="pri" onclick="setBand()">Lock bands</button>
+<button onclick="clearBand()">Clear lock (all bands)</button><span id="band_st" class="sub" style="margin:0"></span></div>
+<div id="band_res" class="sub" style="margin-top:8px"></div></div>
+
+<div class="card"><h3>Antenna / Tx power</h3>
+<div class="row"><select id="ant"><option value="0">Auto</option><option value="1">Internal</option><option value="2">External</option></select>
+<input id="txp" placeholder="lte_txpower (optional)" style="min-width:140px">
+<button class="pri" onclick="setAnt()">Apply</button><span id="ant_st" class="sub" style="margin:0"></span></div></div>
+</div>
+
+<div class="card"><h3>SIM / login lock code</h3>
+<div class="row"><input id="lock" placeholder="lock code" style="min-width:160px">
+<button class="pri" onclick="setLock()">Set lock code</button><span id="lock_st" class="sub" style="margin:0"></span></div></div>
+</div>
+<script>
+async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
+function mark(id,d,okmsg){var s=document.getElementById(id);if(d.ok){s.innerHTML=' <span class=ok>'+(okmsg||'ok')+'</span>';}else{s.innerHTML=' <span class=bad>'+((d.error||'failed')+'').replace(/</g,'&lt;')+'</span>';}}
+async function loadStatus(){var s=document.getElementById('dst');s.textContent=' reading...';
+  var d=await post('/api/dev/status',{});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}s.textContent='';
+  var rows=d.rows||[];var t='';rows.forEach(function(r){t+='<tr><td style="width:150px;color:var(--muted);text-transform:uppercase;font-size:11px;letter-spacing:.5px">'+r[0]+'</td><td><b>'+(r[1]||'-')+'</b></td></tr>';});
+  document.getElementById('stat').innerHTML=t||'<tr><td class=sub style=padding:14px>no data</td></tr>';}
+async function setApn(){mark('apn_st',{ok:0,error:'...'});var d=await post('/api/dev/apn',{name:apn_name.value,apn:apn_apn.value,auth:apn_auth.value,user:apn_user.value,password:apn_pass.value});mark('apn_st',d,'APN set');}
+async function setBearer(){var d=await post('/api/dev/bearer',{preference:document.getElementById('bearer').value});mark('bearer_st',d,'applied');}
+async function scanNet(){var s=document.getElementById('scanres');s.textContent=' scanning (can take 30-60s)...';
+  var d=await post('/api/dev/network',{op:'scan'});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}
+  var list=d.operators||[];var sel=document.getElementById('plmn');sel.innerHTML='';
+  if(!list.length){s.textContent=' no operators returned (raw: '+(d.raw||'')+')';return;}
+  list.forEach(function(o){var op=document.createElement('option');op.value=o.plmn;op.textContent=o.name+' ('+o.plmn+(o.stat?(' '+o.stat):'')+')';sel.appendChild(op);});
+  s.textContent=' '+list.length+' operators';}
+async function selNet(){var d=await post('/api/dev/network',{op:'select',plmn:document.getElementById('plmn').value,rat:document.getElementById('rat').value});mark('net_st',d,'selected');}
+async function getBand(){var s=document.getElementById('band_res');s.textContent=' reading...';var d=await post('/api/dev/band',{op:'get'});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}s.textContent=' '+JSON.stringify(d.result||{});}
+async function setBand(){var d=await post('/api/dev/band',{op:'set',band_list:document.getElementById('band_list').value});mark('band_st',d,'locked');}
+async function clearBand(){var d=await post('/api/dev/band',{op:'clear'});mark('band_st',d,'cleared');}
+async function setAnt(){var d=await post('/api/dev/antenna',{only_antenna:document.getElementById('ant').value,lte_txpower:document.getElementById('txp').value});mark('ant_st',d,'applied');}
+async function setLock(){var d=await post('/api/dev/loginlock',{lock_code:document.getElementById('lock').value});mark('lock_st',d,'set');}
+loadStatus();
+</script>"""
 
 _SHELL = r"""<div class="wrap">
 <div class="row" style="justify-content:space-between;margin:22px 0 14px">
@@ -471,6 +549,8 @@ class _Handler(BaseHTTPRequestHandler):
         p = self.path.split("?", 1)[0]
         if p == "/":
             self._send(200, _page("wrice management", _LANDING))
+        elif p == "/device":
+            self._send(200, _page("Device controls", _DEVICE))
         elif p == "/shell":
             self._send(200, _page("Device shell", _SHELL))
         elif p == "/tr069":
@@ -656,6 +736,20 @@ class _Handler(BaseHTTPRequestHandler):
         if p == "/api/login":
             self.state.password = b.get("password", "") or ""
             self._json({"ok": True})
+        elif p == "/api/dev/status":
+            self._json(self._dev_status())
+        elif p == "/api/dev/apn":
+            self._json(self._dev_write("apn", b))
+        elif p == "/api/dev/bearer":
+            self._json(self._dev_write("bearer", b))
+        elif p == "/api/dev/network":
+            self._json(self._dev_network(b))
+        elif p == "/api/dev/band":
+            self._json(self._dev_band(b))
+        elif p == "/api/dev/antenna":
+            self._json(self._dev_write("antenna", b))
+        elif p == "/api/dev/loginlock":
+            self._json(self._dev_write("loginlock", b))
         elif p == "/api/shell/open":
             self._json(self._shell_open(b))
         elif p == "/api/shell/exec":
@@ -768,6 +862,105 @@ class _Handler(BaseHTTPRequestHandler):
         self.state.acs.queue_download(url, file_type=b.get("file_type", "1 Firmware Upgrade Image"),
                                       target=name, size=size)
         return {"ok": bool(url), "url": url, "size": size}
+
+    # -- device controls (web-API goforms, NO injection) ------------------
+    @staticmethod
+    def _ok(res):
+        if isinstance(res, dict):
+            r = str(res.get("result", res.get("ret", ""))).lower()
+            return ("fail" not in r and "error" not in r) if r else True
+        return True
+
+    def _dev_status(self):
+        try:
+            from zlts20 import commands
+            c = self.state.logged_client()
+            rd = commands.Reads(c)
+            sig, bc = rd.signal(), rd.band_cell()
+            ap, dv = rd.apn(), rd.device()
+            rows = [
+                ("device", (dv.get("cr_version", "") + "  " + dv.get("imei", "")).strip()),
+                ("firmware", dv.get("wa_inner_version", "")),
+                ("imsi / iccid", (dv.get("sim_imsi", "") + "  " + dv.get("iccid", "")).strip()),
+                ("apn", (ap.get("wan_apn", "") + "  (" + ap.get("apn_mode", "") + ")").strip()),
+                ("rsrp / rsrq", sig.get("lte_rsrp", "") + "  /  " + sig.get("lte_rsrq", "")),
+                ("band", (bc.get("lte_band", "") + "  active " + bc.get("wan_active_band", "")).strip()),
+                ("net mode", bc.get("net_select_mode", "")),
+                ("band lock", (bc.get("band_state", "") + "  " + bc.get("band_list", "")).strip()),
+            ]
+            return {"ok": True, "rows": rows}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    def _dev_write(self, kind, b):
+        try:
+            from zlts20.goforms import Writes
+            w = Writes(self.state.logged_client())
+            if kind == "apn":
+                res = w.set_apn(b.get("name", "") or "wrice", b.get("apn", ""),
+                                auth=b.get("auth", "0") or "0",
+                                user=b.get("user", "") or "",
+                                password=b.get("password", "") or "")
+            elif kind == "bearer":
+                res = w.set_bearer_preference(b.get("preference", "NETWORK_auto"))
+            elif kind == "antenna":
+                res = w.set_antenna(b.get("only_antenna", "0") or "0",
+                                    b.get("lte_txpower") or None)
+            elif kind == "loginlock":
+                res = w.login_lock(b.get("lock_code", ""))
+            else:
+                return {"ok": False, "error": "unknown op"}
+            return {"ok": self._ok(res), "result": res}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    def _dev_band(self, b):
+        try:
+            from zlts20.goforms import Writes
+            w = Writes(self.state.logged_client())
+            op = b.get("op", "get")
+            if op == "get":
+                return {"ok": True, "result": w.get_lock_band()}
+            if op == "clear":
+                res = w.set_lock_band(band_state="0")
+            else:
+                res = w.set_lock_band(band_state="1",
+                                      band_list=(b.get("band_list", "") or "").strip())
+            return {"ok": self._ok(res), "result": res}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    def _dev_network(self, b):
+        try:
+            from zlts20.goforms import Writes
+            w = Writes(self.state.logged_client())
+            if b.get("op") == "select":
+                res = w.set_network(b.get("plmn", "") or "", b.get("rat", "7") or "7")
+                return {"ok": self._ok(res), "result": res}
+            w.scan_networks()
+            raw = ""
+            for _ in range(40):
+                time.sleep(1.0)
+                st = w.c.get("m_netselect_status")
+                raw = str(st) if st is not None else ""
+                if raw and "," in raw and raw not in ("0", "None"):
+                    break
+            return {"ok": True, "operators": self._parse_operators(raw), "raw": raw[:400]}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    @staticmethod
+    def _parse_operators(raw):
+        """Best-effort parse of ZTE net-scan output (';' records of comma
+        fields: longName,shortName,plmn,stat,rat). Unknown builds -> []."""
+        ops = []
+        for rec in str(raw).split(";"):
+            f = [x.strip() for x in rec.split(",")]
+            if len(f) >= 3 and f[2].isdigit():
+                ops.append({"name": f[0] or f[1] or f[2], "plmn": f[2],
+                            "stat": f[3] if len(f) > 3 else "",
+                            "rat": f[4] if len(f) > 4 else ""})
+        return ops
 
     # -- shell handlers --
     def _shell_open(self, b):
