@@ -1,0 +1,259 @@
+"""Core device client: session, login, and the proc_get / proc_post transport.
+
+Reverse-engineered from the router's own /js/service.js (firmware S20_1.13.6).
+Everything the stock web UI does, it does through these two endpoints.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+from typing import Any, Dict, Iterable, Optional, Union
+
+import requests
+
+
+class ApiError(RuntimeError):
+    """The router returned an error result for a request."""
+
+
+class LoginError(ApiError):
+    """Authentication failed (wrong password, or bad token/random_login)."""
+
+
+class LockoutError(LoginError):
+    """Login is locked out (too many failed attempts; MAX_LOGIN_COUNT=5)."""
+
+
+def _b64(s: str) -> str:
+    return base64.b64encode(s.encode()).decode()
+
+
+def _sha256_hex(s: str) -> str:
+    return hashlib.sha256(s.encode()).hexdigest()  # lowercase hex
+
+
+class ZltClient:
+    """A logged-in (or anonymous) session against a ZLT S20 web API.
+
+    Typical use::
+
+        c = ZltClient("192.168.1.1")
+        c.login("admin")
+        print(c.get("imei", "cr_version"))
+
+    The client holds one HTTP session (cookie jar) and the current CSRFToken.
+    Read with :meth:`get`, write with :meth:`post`. Higher-level typed wrappers
+    live in :mod:`zlts20.commands` and :mod:`zlts20.goforms`.
+    """
+
+    def __init__(
+        self,
+        host: str = "192.168.1.1",
+        *,
+        scheme: str = "http",
+        timeout: float = 10.0,
+    ) -> None:
+        self.host = host
+        self.base = f"{scheme}://{host}"
+        self.timeout = timeout
+        self.token: Optional[str] = None
+        self._logged_in = False
+
+        self.session = requests.Session()
+        # The UI sends this Referer on every call; the firmware checks it.
+        self.session.headers.update(
+            {
+                "Referer": f"{self.base}/index.html",
+                "X-Requested-With": "XMLHttpRequest",
+                "User-Agent": "zlts20-toolkit",
+            }
+        )
+
+    # -- transport ---------------------------------------------------------
+
+    def get(
+        self,
+        *cmds: str,
+        multi: Optional[bool] = None,
+        is_test: bool = False,
+    ) -> Union[str, Dict[str, Any]]:
+        """GET proc_get for one or more read commands.
+
+        One cmd returns its scalar value; several return a dict keyed by cmd.
+        ``multi`` defaults to True when more than one cmd is requested.
+        """
+        if not cmds:
+            raise ValueError("at least one cmd is required")
+        if multi is None:
+            multi = len(cmds) > 1
+
+        params: Dict[str, str] = {
+            "isTest": "true" if is_test else "false",
+            "cmd": ",".join(cmds),
+        }
+        if multi:
+            params["multi_data"] = "1"
+
+        r = self.session.get(
+            f"{self.base}/reqproc/proc_get",
+            params=params,
+            timeout=self.timeout,
+        )
+        r.raise_for_status()
+        data = _parse_json(r)
+
+        if len(cmds) == 1 and isinstance(data, dict):
+            # proc_get returns {"<key>": value}; the key usually equals the cmd
+            # but not always (get_random_login -> {"random_login": ...}).
+            if cmds[0] in data:
+                return data[cmds[0]]
+            if len(data) == 1:
+                return next(iter(data.values()))
+            return data
+        return data
+
+    def post(self, goform_id: str, **fields: Any) -> Dict[str, Any]:
+        """POST proc_post for a goformId write. Injects the CSRFToken.
+
+        Returns the parsed JSON response. Raises :class:`ApiError` if the
+        router reports a non-zero result.
+        """
+        if self.token is None:
+            self.refresh_token()
+
+        body: Dict[str, Any] = {
+            "isTest": "false",
+            "goformId": goform_id,
+        }
+        body.update({k: v for k, v in fields.items() if v is not None})
+        body["CSRFToken"] = self.token
+
+        r = self.session.post(
+            f"{self.base}/reqproc/proc_post",
+            data=body,
+            timeout=self.timeout,
+        )
+        r.raise_for_status()
+        data = _parse_json(r)
+
+        result = str(data.get("result", "")).strip()
+        if result and result not in ("0", "success"):
+            raise ApiError(f"{goform_id} failed: result={result!r} ({data})")
+        # A write can rotate the token; pick up a fresh one lazily next time.
+        self.token = None
+        return data
+
+    def fetch_text(self, path: str) -> str:
+        """GET a static asset (e.g. /js/config/config.js) as text.
+
+        Used by device detection to read the UI's own declared config without
+        logging in. Returns "" on any failure rather than raising.
+        """
+        try:
+            r = self.session.get(f"{self.base}{path}", timeout=self.timeout)
+            r.raise_for_status()
+            return r.text
+        except requests.RequestException:
+            return ""
+
+    def server_header(self) -> str:
+        """The web server banner (ZTE welink answers 'Demo-Webs')."""
+        try:
+            r = self.session.get(f"{self.base}/index.html", timeout=self.timeout)
+            return r.headers.get("Server", "")
+        except requests.RequestException:
+            return ""
+
+    # -- auth --------------------------------------------------------------
+
+    def refresh_token(self) -> str:
+        """Fetch a fresh CSRFToken (cmd=get_token).
+
+        On S20_1.13.6 this is empty until the session has logged in; that is
+        normal and the LOGIN POST is sent with the empty token. After login it
+        returns the real CSRFToken used for writes.
+        """
+        tok = self.get("get_token")
+        self.token = "" if tok is None else str(tok)
+        return self.token
+
+    def get_random_login(self) -> str:
+        """Fetch the single-use random_login nonce for password hashing."""
+        rnd = self.get("get_random_login")
+        if not rnd:
+            raise ApiError("get_random_login returned empty")
+        return str(rnd)
+
+    def login(
+        self, password: str, username: str = "admin", *, encode: bool = True
+    ) -> None:
+        """Authenticate.
+
+        With ``encode`` true (the device's PASSWORD_ENCODE flag, read from
+        config.js by device detection):
+          password field = Base64( sha256(random_login + password) )
+        With it false (some builds):
+          password field = Base64(password)
+        username field is always Base64(username).
+
+        Raises :class:`LockoutError` if the account is locked
+        (MAX_LOGIN_COUNT=5) and :class:`LoginError` on bad credentials.
+        """
+        self.refresh_token()
+        random_login = self.get_random_login()
+        if encode:
+            enc_pw = _b64(_sha256_hex(random_login + password))
+        else:
+            enc_pw = _b64(password)
+
+        r = self.session.post(
+            f"{self.base}/reqproc/proc_post",
+            data={
+                "isTest": "false",
+                "goformId": "LOGIN",
+                "username": _b64(username),
+                "password": enc_pw,
+                "CSRFToken": self.token,
+            },
+            timeout=self.timeout,
+        )
+        r.raise_for_status()
+        data = _parse_json(r)
+        result = str(data.get("result", "")).strip()
+
+        if result == "0":
+            self._logged_in = True
+            self.token = None  # force a fresh token for the next write
+            return
+        if result in ("3", "lock", "locked"):
+            raise LockoutError(
+                "login locked out (too many attempts; wait or power-cycle)"
+            )
+        raise LoginError(f"login failed: result={result!r} ({data})")
+
+    def change_password(self, old: str, new: str, username: str = "admin") -> None:
+        """Change the UI password (goformId=CHANGE_PASSWORD)."""
+        random_login = self.get_random_login()
+        self.post(
+            "CHANGE_PASSWORD",
+            oldPassword=_b64(_sha256_hex(random_login + old)),
+            newPassword=_b64(_sha256_hex(random_login + new)),
+        )
+
+    @property
+    def logged_in(self) -> bool:
+        return self._logged_in
+
+
+def _parse_json(resp: requests.Response) -> Dict[str, Any]:
+    """proc_get/proc_post reply with JSON, sometimes mislabeled text/html."""
+    try:
+        data = resp.json()
+    except ValueError:
+        import json
+
+        data = json.loads(resp.text)
+    if not isinstance(data, dict):
+        return {"_raw": data}
+    return data

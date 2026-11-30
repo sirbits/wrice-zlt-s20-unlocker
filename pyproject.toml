@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zlts20"
+version = "0.1.0"
+description = "Device-ownership toolkit for the ZLT S20 (ZTE welink) LTE router"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "sirbits" }]
+keywords = ["zlt", "zte", "welink", "lte", "cpe", "router", "device-management"]
+dependencies = ["requests>=2.31"]
+
+[project.optional-dependencies]
+shell = ["paramiko>=3.4"]
+build = ["pyinstaller>=6.6"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+zlts20 = "zlts20.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/sirbits/wrice-zlt-s20-unlocker"
+
+[tool.setuptools.packages.find]
+where = ["src"]

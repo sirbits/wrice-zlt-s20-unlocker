@@ -1,102 +1,151 @@
-<div align="center">
-  <img height="64" alt="icon" src="https://github.com/user-attachments/assets/5c263fe9-191d-4420-b714-f8f579198f65" />
+# zlt-s20-unlocker
 
-  <h1>ZLT S20 UNLOCKER</h1>
+Device-ownership toolkit for the **MTN HomeBox ZLT S20** LTE router
+(ZTE welink firmware `S20_1.13.6`, web UI `http://192.168.1.1`).
 
-  <p>A firmware analysis and device-management tool for the ZLT S20 / 237-based router family.</p>
+It reads and edits the router's own configuration through the same API its web
+UI uses: login, signal/band/APN reads, band lock, APN and bearer control, and
+(opt-in, flagged) deeper device access. It is management tooling for hardware
+**you own**.
 
-  <p>
-    <img alt="Status" src="https://img.shields.io/badge/status-discontinued-lightgrey">
-    <img alt="License" src="https://img.shields.io/badge/license-educational%20use%20only-blue">
-    <img alt="Platform" src="https://img.shields.io/badge/platform-windows-informational">
-  </p>
+## Honest note about speed
 
-  <p>
-    <img src="https://github.com/user-attachments/assets/9aeff6c9-e43e-4c7b-bb36-22e94ee59a0b" alt="S20 Router" width="380" />
-    <img src="https://github.com/user-attachments/assets/fa817b9e-f56e-430e-8a0e-f7338eeba09d" alt="Project preview" width="280" />
-  </p>
-</div>
+**This toolkit does not and cannot raise your connection speed.**
 
-<br/>
+The ZLT S20's ~4-5 Mbit/s is a **core-network subscription cap** enforced by the
+carrier, not by the router. It was measured, not guessed:
 
-> Discontinued. Development stopped before several planned features were completed, and one interactive control described below ships disabled. The repository is kept public for reference.
+- The router does no shaping: `qos_enable`, `speedlimit_enable`, `ttl` are all
+  empty and `data_volume_limit_switch=0` (the toolkit can show you this:
+  `zlts20 get qos_enable speedlimit_enable ttl data_volume_limit_switch`).
+- The cap holds across sites, ports, SNI, tunnels and parallel connections,
+  including MTN's own on-net traffic (capped at ~3.65 Mbit/s).
+- The SIM is IMEI/TAC-locked to the HomeBox device class.
 
-<br/>
+What *can* help your experience (and is in scope here) is correcting device
+config: the broadband APN (`internet`) instead of the restricted WAP APN
+(`mtnwap`), and band selection away from congested Band 41. Neither removes the
+cap; they just stop the router making a capped line worse.
 
-## Contents
+## Install (from source)
 
-- [Overview](#overview)
-- [Feature status](#feature-status)
-- [Device compatibility](#device-compatibility)
-- [Installation](#installation)
-- [Legal notice](#legal-notice)
-
-<br/>
-
-## Overview
-
-ZLT-S20-UNLOCKER is a standalone desktop application for low-level interaction with 237-based router firmware of ZLT-S20. A local Flask backend communicates with the target device over HTTP, Telnet, SSH, or ADB, and a `pywebview` front end presents the results in a native window.
-
-The project was built to investigate what these devices expose at the firmware and service level. It was never brought to production quality, and the status below reflects the actual code rather than the intended feature set.
-
-<br/>
-
-## Feature status
-
-Status below reflects the current source, not the original design intent.
-
-| Feature | Status | Detail |
-|---|---|---|
-| Device login | Working | Standard IP address and credential form |
-| Status overview | Working | Signal, USB, SIM lock, and SMS state |
-| Power controls | Working | Remote reboot and power off |
-| Shell access, AT commands | Working | Default and only reachable mode |
-| Shell access, Telnet | Working | Full session handling implemented, including reconnect on drop |
-| Shell access, SSH | Working | Implemented via `paramiko`, with shell-channel handling |
-| Shell access, ADB | Not implemented | Backend method is an empty stub; no functionality exists behind it |
-| Shell access, native API selector | Non-functional | Present in the interface but disabled at the CSS level (`pointer-events: none`); cannot be selected even though the option is listed |
-| SMS and USSD | Working | Read, send, and dispatch USSD codes |
-| Diagnostics and configuration export | Working | Log and configuration download |
-| USB driver installation | Working | |
-| Unlock control | Incomplete | Present as a minor secondary control beside the login button, not a finished primary flow |
-| Online activation panel | Unverified | Requires the device to reach the internet for an activation step; no way to confirm the backend it depends on is still live |
-
-<br/>
-
-## Device compatibility
-
-| Device | Compatibility |
-|:---|:---:|
-| ZLT-S20 series | Partial |
-| ZLT-S20 series | Full(237 ONLY) |
-
-Compatibility depends on firmware version. The vendor has since patched the APIs this tool relies on, so results will vary by device — see [Legal notice](#legal-notice) for the specifics.
-
-<br/>
-
-## Installation
-
-No build steps or dependencies are required.
-
-```bash
-# 1. Download the latest release
-# 2. Run the executable directly
+```
+pip install .            # installs the `zlts20` command
+zlts20 ping              # no install? use: python run.py ping
 ```
 
-There is no separate configuration step before first use.
+## Usage
 
-<br/>
+```
+zlts20 ping                 # reach the router (no login needed)
+zlts20 identify --deep      # detect the real device (no login)
+zlts20 info                 # device + signal + APN summary
+zlts20 get imei cr_version  # raw proc_get read
+zlts20 get get_token --anon # anonymous probe
+zlts20 dump                 # every known read group as JSON
+```
 
-## Legal notice
+Password: pass `--password`, set `ZLT_PASSWORD`, or you are prompted. It is
+never stored. Login uses the firmware's algorithm
+`Base64(sha256(random_login + password))` with single-use `get_random_login`
+and a `get_token` CSRF token. **Five failed logins lock the account**
+(`MAX_LOGIN_COUNT=5`); the client makes one attempt per `login()` call.
 
-This tool is intended strictly for educational and academic research. Downloading or using it constitutes agreement to the following:
+## Device detection (industry-standard, two-axis)
 
-- You are solely responsible for ensuring your use complies with applicable law, and for using it only on hardware you own or are explicitly authorized to test.
-- It was verified against two specific device and firmware combinations only. The vendor has since patched the APIs it relies on, so it may not work against current firmware.
-- The project is provided as-is, without warranty of any kind. The author is not responsible for bricked devices and does not offer repair support.
+These routers do not have one "model" that tells you how to talk to them. The
+same hardware can run different firmware (changing login, goformId names, menus,
+shell support), and different hardware can run the same firmware. So the toolkit
+identifies **hardware** and **software** as independent axes and resolves
+capabilities from both:
 
-<br/>
+- **Hardware axis** (readable before login): `cr_version`
+  (`CPE_S20_RR21S_G_RF01-P33U04` -> product/board/rf/bootloader) and the IMEI
+  TAC (device-type code).
+- **Software axis** (usually needs login): firmware `wa_inner_version`
+  (e.g. `S20_1.13.6`) and the UI build.
+- **Declared config** (anonymous): `/js/config/config.js` states the device's
+  own auth scheme (`PASSWORD_ENCODE`, `HAS_LOGIN`, `MAX_LOGIN_COUNT`), so login
+  is driven by what the device says, not by a hardcoded guess.
 
-<div align="center">
-  <sub>Built for academic research.</sub>
-</div>
+**Camouflage.** Rebadged units lie about themselves. This very unit's UI config
+declares `PRODUCT_TYPE=UFI` while its hardware string is `CPE_S20`. `identify`
+cross-checks every source, trusts the authoritative hardware string over the
+cosmetic UI config, and reports the contradiction. `--deep` probes alternate id
+fields and MAC/OUI for units that hide the usual ones. Capability matching
+(`zlts20.devices`) keys rules on the hardware axis, the software axis, or both,
+so a new firmware or a rebadged board is handled by adding a rule, not by
+rewriting code.
+
+## Library
+
+```python
+from zlts20 import ZltClient
+from zlts20.commands import Reads
+from zlts20.goforms import Writes
+
+c = ZltClient("192.168.1.1")
+c.login("admin")                      # your UI password
+print(Reads(c).device())              # imei, cr_version, iccid, ...
+Writes(c).set_bearer_preference("Only_LTE")
+```
+
+- `zlts20.client` - session, login, `proc_get` / `proc_post` transport.
+- `zlts20.commands` - typed read groups (signal, band/cell, APN, device,
+  limits, hidden-UI flags).
+- `zlts20.goforms` - typed writes (APN, bearer preference, operator select,
+  band lock, antenna/Tx-power, login lock).
+
+## Build a standalone exe (PyInstaller)
+
+No Python needed on the target machine, and faster repeat launches than
+re-resolving the interpreter each time.
+
+```
+pip install -r requirements-build.txt
+python build.py                        # -> dist/zlts20.exe
+```
+
+`build.py` wraps PyInstaller (one-folder build by default for fast startup; add
+`--onefile` for a single portable exe). Run it:
+
+```
+dist\zlts20\zlts20.exe ping
+```
+
+## Project layout
+
+```
+src/zlts20/        package (importable, src-layout)
+  client.py        session, login, proc_get/proc_post transport
+  devices.py       two-axis detection, camouflage checks, capability matcher
+  commands.py      typed read groups
+  goforms.py       typed writes (APN, band lock, bearer, operator)
+  cli.py           command-line front end
+tests/             safe self-tests (offline + anonymous live probe)
+run.py             no-install / PyInstaller entry point
+build.py           PyInstaller build wrapper
+pyproject.toml     packaging + `zlts20` console script
+```
+
+## Scope / roadmap
+
+Proven and working: device client, login, reads, config writes, CLI, exe build.
+
+Planned (opt-in, clearly flagged, some touch the live router):
+
+- Shell access probe: the repo's `REMOVE_WHITE_SITE` busybox/telnet injection,
+  tested against `S20_1.13.6` (RR21S/P33U04) with the result documented.
+- Firmware / mtd partition dump (once a shell is available).
+- Local TR-069 ACS server (point the CPE at your own ACS; does **not** remove
+  the core-network cap).
+- WebUI tooling: settings editor and exposure of menus the stock UI hides via
+  `hideItemsBitList` / `tz_*` flags.
+- "AMT mode" exposed read-only behind a guard (scope being confirmed).
+
+## Safety
+
+This is for your own device. Writes can drop the radio link; band lock and APN
+changes are reversible from the UI. The toolkit never bypasses the carrier cap,
+never stores your password, and makes one login attempt at a time to respect the
+lockout counter.

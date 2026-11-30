@@ -1,0 +1,3 @@
+requests>=2.31
+# optional, only for shell/ssh features:
+#   paramiko>=3.4
