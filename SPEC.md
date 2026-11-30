@@ -24,9 +24,13 @@ only, no co-author. No em dash.
   diag interface (daemon may bind there, not LAN). Code supports flag + reboot
   (reliable on UNpatched builds) and the injection fallback.
 - tr069 [done]: app hosts a real CWMP ACS (zlts20/acs.py): Inform/InformResponse,
-  GetParameterValues/SetParameterValues round-trip. NOTE this firmware exposes
-  NO tr069 write goform, so the router's ACS URL cannot be set via web API here;
-  the ACS still serves any CPE pointed at it.
+  GetParameterValues/SetParameterValues, and the Download RPC (file-push: the CPE
+  fetches a file the app hosts at /files/<name> and applies it as root - the
+  clean way to push busybox/config, no injection/CGI). NOTE this firmware exposes
+  NO tr069 write goform, so the router's ACS URL cannot be set via the web API
+  here; remaining link to point THIS unit at the ACS = edit ManagementServer.URL
+  in the config.bin (see mkst/zte-config-utility) + config-restore upload, then
+  reboot. The ACS serves any CPE already pointed at it.
 - firmware dump [done]: over an open shell, parse /proc/mtd, stream partitions
   out as base64 (zlts20/firmware.py).
 - mgmt server [done]: gui/server.py hosts shell terminal + ACS console in the

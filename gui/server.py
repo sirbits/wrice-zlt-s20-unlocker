@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import json
 import threading
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Dict, Optional
 
 from zlts20.client import ZltClient
@@ -31,6 +33,8 @@ from zlts20 import shell as shmod
 from zlts20 import acs as acsmod
 
 HOST_BIND = "127.0.0.1"
+# Files placed here are served at /files/<name> for a CPE Download RPC to fetch.
+PUSH_DIR = Path(__file__).resolve().parent / "push-files"
 
 
 class _State:
@@ -181,7 +185,17 @@ appear below on the next Inform.</p>
 <option value="set">SetParameterValues</option></select>
 <input id="name" placeholder="Parameter name" style="min-width:320px">
 <input id="val" placeholder="Value (for Set)"><button onclick="queue()">Queue</button></div>
-<div id="q" class="sub" style="margin-top:8px"></div></div></div>
+<div id="q" class="sub" style="margin-top:8px"></div></div>
+<div class="card"><h3 style="margin:.2em 0">Push a file (Download RPC)</h3>
+<p class="sub">Drop a file in <code>gui/push-files/</code>, then queue a Download:
+the CPE fetches it from this ACS and applies it (runs as root). Use this to push
+busybox/config - no injection or CGI needed.</p>
+<div class="row"><select id="pf"></select>
+<select id="ft"><option value="1 Firmware Upgrade Image">1 Firmware Upgrade Image</option>
+<option value="3 Vendor Configuration File">3 Vendor Configuration File</option>
+<option value="2 Web Content">2 Web Content</option></select>
+<button onclick="pushFile()">Queue Download</button></div>
+<div id="pfst" class="sub" style="margin-top:6px"></div></div></div>
 <script>
 async function refresh(){var d=await (await fetch('/api/tr069/state')).json();
   document.getElementById('acs').textContent=d.acs_url;document.getElementById('acs2').textContent=d.acs_url;
@@ -189,11 +203,18 @@ async function refresh(){var d=await (await fetch('/api/tr069/state')).json();
   if(d.inform){document.getElementById('inform').innerHTML='<b>'+d.inform.oui+'</b> SN '+d.inform.serial+' - '+d.inform.event;
     var t='';for(var k in d.params){t+='<tr><td><code>'+k+'</code></td><td>'+d.params[k]+'</td></tr>';}
     document.getElementById('params').innerHTML=t;}
-  document.getElementById('q').textContent=d.pending.length?('Pending: '+d.pending.map(p=>p.op+' '+p.name).join(', ')):'No pending operations.';
+  document.getElementById('q').textContent=d.pending.length?('Pending: '+d.pending.map(p=>p.op+' '+(p.name||p.url||'')).join(', ')):'No pending operations.';
 }
 async function queue(){await fetch('/api/tr069/queue',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({op:document.getElementById('op').value,name:document.getElementById('name').value,value:document.getElementById('val').value})});refresh();}
-refresh();setInterval(refresh,4000);
+async function loadFiles(){var d=await (await fetch('/api/tr069/files',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
+  var s=d.files.map(f=>'<option value=\"'+f.name+'\">'+f.name+' ('+(f.size/1024).toFixed(0)+' KB)</option>').join('');
+  document.getElementById('pf').innerHTML=s||'<option value=\"\">(drop files in gui/push-files/)</option>';}
+async function pushFile(){var f=document.getElementById('pf').value;if(!f){document.getElementById('pfst').textContent='no file selected';return;}
+  var d=await (await fetch('/api/tr069/download',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({file:f,file_type:document.getElementById('ft').value})})).json();
+  document.getElementById('pfst').textContent=d.ok?('queued Download of '+d.url):'failed';refresh();}
+refresh();loadFiles();setInterval(refresh,4000);
 </script>"""
 
 
@@ -234,8 +255,19 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"host": self.state.device_host})
         elif p == "/api/tr069/state":
             self._json(self.state.acs.state(self._acs_url()))
+        elif p.startswith("/files/"):
+            self._serve_push_file(p[len("/files/"):])
         else:
             self._send(404, b"not found")
+
+    def _serve_push_file(self, name: str):
+        # Serve only a plain filename from PUSH_DIR (no traversal).
+        safe = os.path.basename(name)
+        fp = PUSH_DIR / safe
+        if not safe or not fp.is_file():
+            return self._send(404, b"no such file")
+        data = fp.read_bytes()
+        self._send(200, data, "application/octet-stream")
 
     # -- POST --
     def do_POST(self):
@@ -261,6 +293,20 @@ class _Handler(BaseHTTPRequestHandler):
         elif p == "/api/tr069/queue":
             self.state.acs.queue(b.get("op", "get"), b.get("name", ""), b.get("value", ""))
             self._json({"ok": True})
+        elif p == "/api/tr069/download":
+            name = os.path.basename(b.get("file", ""))
+            host = self.headers.get("Host") or f"{HOST_BIND}:{self.server.server_address[1]}"
+            url = b.get("url", "") or (f"http://{host}/files/{name}" if name else "")
+            size = 0
+            fp = PUSH_DIR / name if name else None
+            if fp and fp.is_file():
+                size = fp.stat().st_size
+            self.state.acs.queue_download(
+                url, file_type=b.get("file_type", "1 Firmware Upgrade Image"),
+                target=name, size=size)
+            self._json({"ok": bool(url), "url": url, "size": size})
+        elif p == "/api/tr069/files":
+            self._json({"files": self._push_files()})
         else:
             self._send(404, b"not found")
 
@@ -382,6 +428,14 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 pass
             self.state.shell = None
+
+    def _push_files(self):
+        try:
+            PUSH_DIR.mkdir(parents=True, exist_ok=True)
+            return [{"name": f.name, "size": f.stat().st_size}
+                    for f in sorted(PUSH_DIR.iterdir()) if f.is_file()]
+        except OSError:
+            return []
 
     # -- cwmp --
     def _acs_url(self) -> str:

@@ -17,3 +17,7 @@ dumps/
 AmtTool.zip
 AmtTool/
 *.exe
+
+# pushed device files (keep the README, not the binaries)
+gui/push-files/*
+!gui/push-files/README.md

@@ -144,6 +144,37 @@ class ZltClient:
         self.token = None
         return data
 
+    def upload_file(
+        self,
+        endpoint: str,
+        data: bytes,
+        *,
+        field: str = "file",
+        filename: str = "upload.bin",
+        content_type: str = "application/octet-stream",
+        extra: Optional[Dict[str, Any]] = None,
+    ) -> "requests.Response":
+        """POST a multipart/form-data file to an upload endpoint.
+
+        Used by the busybox-push shell path: the stock telnetd binary is removed
+        on patched builds, so we upload our own busybox through a file-write
+        endpoint (firmware/logo/config upload) and run it. The exact endpoint
+        and field are firmware-specific, hence parameters. The session cookie
+        and a fresh CSRFToken are included like any write.
+        """
+        if self.token is None:
+            self.refresh_token()
+        fields: Dict[str, Any] = {"CSRFToken": (None, self.token or "")}
+        for k, v in (extra or {}).items():
+            fields[k] = (None, str(v))
+        files = {field: (filename, data, content_type)}
+        url = endpoint if endpoint.startswith("http") else f"{self.base}{endpoint}"
+        r = self.session.post(url, data={k: v[1] for k, v in fields.items()},
+                              files=files, timeout=max(self.timeout, 30.0))
+        r.raise_for_status()
+        self.token = None
+        return r
+
     def fetch_text(self, path: str) -> str:
         """GET a static asset (e.g. /js/config/config.js) as text.
 

@@ -57,6 +57,25 @@ class Acs:
             self.pending.append({"op": "set" if op == "set" else "get",
                                  "name": name, "value": value})
 
+    def queue_download(self, url: str, file_type: str = "1 Firmware Upgrade Image",
+                       target: str = "", username: str = "", password: str = "",
+                       size: int = 0) -> None:
+        """Queue a TR-069 Download: the CPE fetches `url` and installs it.
+
+        This is the file-push primitive - the ACS tells the router (running as
+        root) to download and apply a file. FileType examples: "1 Firmware
+        Upgrade Image", "3 Vendor Configuration File", or a vendor
+        "X <OUI> <name>" type. No injection or CGI needed.
+        """
+        url = (url or "").strip()
+        if not url:
+            return
+        with self.lock:
+            self.pending.append({"op": "download", "url": url,
+                                 "file_type": file_type, "target": target,
+                                 "username": username, "password": password,
+                                 "size": int(size or 0)})
+
     def state(self, acs_url: str) -> Dict:
         with self.lock:
             note = ("" if self.inform else
@@ -96,10 +115,13 @@ class Acs:
             self.log.append(f"<- {rpc}")
         if rpc == "Inform":
             return self._on_inform(body)
-        if rpc in ("GetParameterValuesResponse", "SetParameterValuesResponse"):
+        if rpc in ("GetParameterValuesResponse", "SetParameterValuesResponse",
+                   "DownloadResponse"):
             self._on_response(rpc, body)
             return self._next_request()
         if rpc == "TransferComplete":
+            with self.lock:
+                self.log.append("-> TransferComplete (download applied)")
             return (self._envelope("TransferCompleteResponse", ""), 200)
         # Anything else: acknowledge and move on.
         return self._next_request()
@@ -132,7 +154,12 @@ class Acs:
                     va = _find(pv, "Value")
                     if nm is not None and nm.text:
                         self.params[nm.text] = va.text if va is not None and va.text else ""
-            self.log.append(f"-> {rpc} ok")
+            if rpc == "DownloadResponse":
+                st = _find(body, "Status")
+                self.log.append("-> DownloadResponse status="
+                                + (st.text if st is not None else "?"))
+            else:
+                self.log.append(f"-> {rpc} ok")
             if self.pending:
                 self.pending.pop(0)
 
@@ -143,6 +170,20 @@ class Acs:
             job = self.pending[0]
             self._id += 1
             cid = f"zlts20-{self._id}"
+        if job["op"] == "download":
+            inner = (
+                '<cwmp:Download>'
+                f'<CommandKey>{cid}</CommandKey>'
+                f'<FileType>{_esc(job["file_type"])}</FileType>'
+                f'<URL>{_esc(job["url"])}</URL>'
+                f'<Username>{_esc(job.get("username",""))}</Username>'
+                f'<Password>{_esc(job.get("password",""))}</Password>'
+                f'<FileSize>{int(job.get("size",0))}</FileSize>'
+                f'<TargetFileName>{_esc(job.get("target",""))}</TargetFileName>'
+                '<DelaySeconds>0</DelaySeconds>'
+                '<SuccessURL></SuccessURL><FailureURL></FailureURL>'
+                '</cwmp:Download>')
+            return (self._envelope(None, inner, cid), 200)
         if job["op"] == "get":
             inner = (
                 '<cwmp:GetParameterValues><ParameterNames '
