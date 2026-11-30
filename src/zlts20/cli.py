@@ -117,6 +117,45 @@ def cmd_usb(args) -> int:
     return 0
 
 
+def cmd_config(args) -> int:
+    """Offline config.bin tools (decode / encode / point-acs). No device I/O.
+
+    Device upload is NOT wired here: the config-restore endpoint is unconfirmed
+    on this firmware (see SPEC.md). These work on a config.bin you already hold.
+    """
+    from . import config_bin as cb
+    key = args.key.encode() if getattr(args, "key", None) else None
+    if args.config_cmd == "decode":
+        meta = cb.decode(open(args.infile, "rb").read(), key=key,
+                         cbc_key=args.cbc_key, cbc_iv=args.cbc_iv)
+        open(args.outfile, "wb").write(meta.xml)
+        print(json.dumps({"out": args.outfile, "bytes": len(meta.xml),
+                          "payload_type": meta.payload_type,
+                          "signature": meta.signature.decode("latin-1"),
+                          "include_header": meta.include_header}, indent=2))
+    elif args.config_cmd == "encode":
+        meta = cb.DecodedConfig(
+            xml=b"", payload_type=args.type,
+            signature=(args.signature or "").encode(),
+            include_header=args.header, version=args.version,
+            aes_key=key, key_str=args.cbc_key, iv_str=args.cbc_iv)
+        blob = cb.encode(open(args.infile, "rb").read(), meta)
+        open(args.outfile, "wb").write(blob)
+        print(json.dumps({"out": args.outfile, "bytes": len(blob)}, indent=2))
+    elif args.config_cmd == "point-acs":
+        meta = cb.decode(open(args.infile, "rb").read(), key=key,
+                         cbc_key=args.cbc_key, cbc_iv=args.cbc_iv)
+        new_xml, changed = cb.point_to_acs(
+            meta.xml, args.acs_url, username=args.cr_user,
+            password=args.cr_pass, interval=args.interval)
+        open(args.outfile, "wb").write(cb.encode(new_xml, meta))
+        print(json.dumps({"out": args.outfile, "changed": sorted(set(changed)),
+                          "acs_url": args.acs_url,
+                          "note": "offline only; upload path is blocked (SPEC.md)"},
+                         indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="zlts20", description=__doc__)
     p.add_argument("--host", default="192.168.1.1")
@@ -144,6 +183,27 @@ def build_parser() -> argparse.ArgumentParser:
     up = sub.add_parser("usb", help="USB detection path (serial ports, ZTE, AT id)")
     up.add_argument("--port", default=None, help="serial port to AT-identify")
     up.set_defaults(func=cmd_usb)
+
+    cf = sub.add_parser("config", help="offline config.bin tools (no device I/O)")
+    cf.add_argument("--key", default=None, help="type-2 AES-128 key (else from signature)")
+    cf.add_argument("--cbc-key", default=None, help="type-3/4 CBC key string override")
+    cf.add_argument("--cbc-iv", default=None, help="type-3/4 CBC iv string override")
+    csub = cf.add_subparsers(dest="config_cmd", required=True)
+    cd = csub.add_parser("decode", help="config.bin -> xml")
+    cd.add_argument("infile"); cd.add_argument("outfile")
+    ce = csub.add_parser("encode", help="xml -> config.bin")
+    ce.add_argument("infile"); ce.add_argument("outfile")
+    ce.add_argument("--type", type=int, default=0, help="payload type (0/2/3/4)")
+    ce.add_argument("--signature", default=None)
+    ce.add_argument("--header", action="store_true", help="include 128-byte outer header")
+    ce.add_argument("--version", type=int, default=1)
+    pa = csub.add_parser("point-acs", help="decode, set ManagementServer.* -> our ACS, re-encode")
+    pa.add_argument("infile"); pa.add_argument("outfile")
+    pa.add_argument("--acs-url", required=True, help="http://<PC-LAN-IP>:8720/cwmp")
+    pa.add_argument("--cr-user", default="zlts20")
+    pa.add_argument("--cr-pass", default="zlts20")
+    pa.add_argument("--interval", type=int, default=60)
+    cf.set_defaults(func=cmd_config)
 
     return p
 

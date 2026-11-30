@@ -28,9 +28,29 @@ only, no co-author. No em dash.
   fetches a file the app hosts at /files/<name> and applies it as root - the
   clean way to push busybox/config, no injection/CGI). NOTE this firmware exposes
   NO tr069 write goform, so the router's ACS URL cannot be set via the web API
-  here; remaining link to point THIS unit at the ACS = edit ManagementServer.URL
-  in the config.bin (see mkst/zte-config-utility) + config-restore upload, then
-  reboot. The ACS serves any CPE already pointed at it.
+  here. The ACS serves any CPE already pointed at it.
+- config.bin ACS-pointing [BLOCKED - verified live 2026-11-30]: plan was edit
+  ManagementServer.URL in config.bin (mkst/zte-config-utility crypto) + upload via
+  config-restore CGI + reboot. Blocked on the device, NOT the crypto:
+  (1) NO config export/backup endpoint. service.js (the whole web API) has no
+      config dump; /romfile.cfg, /config.bin, proc_get cmd=backup_config etc all
+      miss (SPA index fallback or "invalid cmd"). So we cannot download the
+      current config.bin to back up first OR to confirm which ZTE crypto variant
+      this build uses (payload type/AES key+IV are per-device, read from the
+      firmware's dataprotocol file - needs a shell we don't have).
+  (2) NO config import. service.js has zero multipart/file-upload/cgi code; the
+      only config goform is TZ_START_CONFIG_UPDATE (startConfigUpdate) = a plain
+      apply TRIGGER with no file. The /cgi-bin/ dispatcher exists but every path
+      returns the same "NOT POST REQUEST" (GET) / "Bad state" (wrong POST): it
+      routes POSTs by content, and the field names/structure are NOT derivable
+      from any UI asset. Firing blind multipart guesses = guessing writes at the
+      device, which is forbidden. So STOP, documented. Unblock = a config.bin
+      sample via shell/USB (to pin the crypto) AND a USB capture of the vendor
+      tool's restore POST (to pin the upload fields) - same capture gap as the
+      AT-injection string. zlts20/config_bin.py ships the OFFLINE crypto + edit
+      (decrypt/edit/re-encrypt a config.bin you already have) so the moment a
+      sample + endpoint land, the round-trip is ready; it will NOT POST to the
+      live unit without a confirmed endpoint+fields.
 - firmware dump [done]: over an open shell, parse /proc/mtd, stream partitions
   out as base64 (zlts20/firmware.py).
 - mgmt server [done]: gui/server.py hosts shell terminal + ACS console in the
