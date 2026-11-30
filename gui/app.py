@@ -22,16 +22,18 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import webview  # noqa: E402
 
-from zlts20.client import ZltClient  # noqa: E402
+from zlts20.client import ZltClient, LockoutError  # noqa: E402
 from zlts20 import devices  # noqa: E402
 
 WEB = Path(__file__).resolve().parent / "web"
 HOST = os.environ.get("ZLT_HOST", "192.168.1.1")
 
-# MyExe VPN geometry: 386 wide = main(346) + GAP(2) + rail(38); 235 tall
-# (= W0_H). At H=235 the rail's 6 flex buttons + 6px gaps are ~34px each,
-# matching MyExe VPN's 34px (H) buttons exactly.
-MAIN_W, RAIL_W, GAP, H = 346, 38, 2, 235
+# Whole-app footprint = MyExe VPN's: 386 wide x 311 tall (gap included).
+#   width  386 = main(346) + GAP(2) + rail(38)
+#   height 311 = MyExe VPN's total stack height (W0_H 235 + 6 + 34 + 2 + 34)
+# Rail buttons are a fixed 38px (VPN BTN size), spaced down the 311 column -
+# not stretched to fill it.
+MAIN_W, RAIL_W, GAP, H = 346, 38, 2, 311
 CLAY = "#fdfaf7"
 
 
@@ -73,9 +75,18 @@ class Api:
     def __init__(self) -> None:
         self.main = None
         self.rail = None
+        self.pw = None            # the password known to work this session
+        self._tried_default = False
+        self.locked = False
 
     def bind(self, main, rail) -> None:
         self.main, self.rail = main, rail
+
+    def set_password(self, pw: str) -> dict:
+        """User-entered password (when the default is not it). One attempt."""
+        self.pw = (pw or "").strip() or None
+        self._tried_default = True   # stop retrying defaults
+        return self.snapshot()
 
     # -- window controls ---------------------------------------------------
 
@@ -136,15 +147,33 @@ class Api:
             info = devices.identify(c, web=web)
             ti = devices.true_identity(info)
 
-            # Auto-login with the device default(s), using the scheme the
-            # device declares. Lockout-safe: at most these few candidates.
+            # Login scheme comes from the device (config.js). Candidates, in
+            # order, lockout-safe (one attempt each, stop on success/lockout):
+            #   a known-good password this session, else the default ONCE.
+            # If none work, the UI shows a login box and the user supplies it;
+            # the API cannot always reveal the real password.
             encode = True if web.password_encode is None else web.password_encode
-            candidates = [os.environ.get("ZLT_PASSWORD"), "admin"]
+            if self.pw:
+                candidates = [self.pw]
+            elif not self._tried_default:
+                candidates = [os.environ.get("ZLT_PASSWORD"), "admin"]
+                self._tried_default = True
+            else:
+                candidates = []
+
             authed = False
-            try:
-                authed = c.login_auto(candidates, encode=encode)
-            except Exception:
-                authed = False
+            self.locked = False
+            for pw in [p for p in candidates if p]:
+                try:
+                    c.login(pw, encode=encode)
+                    authed = True
+                    self.pw = pw      # remember what worked
+                    break
+                except LockoutError:
+                    self.locked = True
+                    break
+                except Exception:
+                    continue
 
             rsrp, apn, fw = "", "", info.software.firmware
             if authed:
@@ -156,19 +185,26 @@ class Api:
                     pass
 
             reach = bool(info.hardware.cr_version)
+            if not reach:
+                state = "Router unreachable"
+            elif authed:
+                state = "Connected - " + info.signature
+            elif self.locked:
+                state = "Locked out - wait or power-cycle the router"
+            else:
+                state = "Login required - enter the admin password"
             snap = {
                 "model": ti.get("model", "ZLT S20"),
                 "device": f"{ti.get('model','?')} / {ti.get('board','?')}",
-                "fw": fw or ("S20 (login failed)" if reach else "--"),
-                "apn": apn or info.raw.get("wan_apn", "") or "unknown",
+                "fw": fw or ("enter password" if reach else "--"),
+                "apn": apn or info.raw.get("wan_apn", "") or ("enter password" if reach else "--"),
                 "rsrp": rsrp or "--",
                 "bars": _signal_bars(rsrp),
                 "reachable": reach,
                 "authed": authed,
-                "status": (
-                    ("Connected" if authed else "Reachable (login failed)")
-                    + " - " + info.signature
-                ) if reach else "Router unreachable",
+                "needs_login": bool(reach and not authed and not self.locked),
+                "locked": self.locked,
+                "status": state,
             }
             if full:
                 snap["camouflage"] = devices.camouflage_report(info)
@@ -190,7 +226,15 @@ class Api:
 
 
 def _dock_loop(api: Api) -> None:
-    """Keep the rail glued to the main window's right edge, live."""
+    """Keep the rail glued to the main window's right edge, live.
+
+    Uses Win32 SetWindowPos (thread-safe from any thread) rather than
+    pywebview's move(), which must run on the UI thread and freezes the
+    window when called from here.
+    """
+    import ctypes
+
+    SWP = 0x1 | 0x4 | 0x10  # NOSIZE | NOZORDER | NOACTIVATE
     time.sleep(0.6)  # let both windows get their native handles
     hm, hr = _hwnd(api.main), _hwnd(api.rail)
     if not hm or not hr:
@@ -198,19 +242,18 @@ def _dock_loop(api: Api) -> None:
     last = None
     while True:
         try:
-            if _is_iconic(hm):
-                time.sleep(0.15)
-                continue
-            rect = _get_rect(hm)
-            if rect:
-                left, top, right, _ = rect
-                want = (right + GAP, top)
-                if want != last:
-                    api.rail.move(want[0], want[1])
-                    last = want
+            if not _is_iconic(hm):
+                rect = _get_rect(hm)
+                if rect:
+                    left, top, right, _ = rect
+                    want = (right + GAP, top)
+                    if want != last:
+                        ctypes.windll.user32.SetWindowPos(
+                            hr, 0, want[0], want[1], 0, 0, SWP)
+                        last = want
         except Exception:
             pass
-        time.sleep(0.03)
+        time.sleep(0.05)
 
 
 def _start(api: Api) -> None:

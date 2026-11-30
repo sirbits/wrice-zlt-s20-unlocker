@@ -12,9 +12,9 @@
   :root[data-theme="dark"]{ --paper:#262220; --line:#453d37; --muted:#b7aca4; --accentdim:#3a2a22; }
   *{box-sizing:border-box}
   html,body{margin:0;height:100%;overflow:hidden}
-  body{display:flex; flex-direction:column; gap:6px; padding:0;
+  body{display:flex; flex-direction:column; justify-content:space-between; gap:6px; padding:0;
        -webkit-user-select:none; user-select:none; background:transparent}
-  .btn{flex:1; border:1px solid var(--line); border-radius:9px; background:var(--paper); color:var(--muted);
+  .btn{flex:none; height:38px; border:1px solid var(--line); border-radius:9px; background:var(--paper); color:var(--muted);
        display:grid; place-items:center; cursor:pointer; transition:background .12s,color .12s,border-color .12s,transform .07s}
   .btn svg{width:16px;height:16px}
   .btn:hover{background:var(--accentdim); color:var(--accent2); border-color:var(--accent2)}

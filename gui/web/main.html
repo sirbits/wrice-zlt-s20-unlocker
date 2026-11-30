@@ -42,6 +42,13 @@
   .flag{display:flex; align-items:center; gap:6px; margin-top:auto; padding-top:9px; border-top:1px solid var(--line)}
   .flag .dot{width:7px;height:7px;border-radius:50%;background:var(--warn)}
   .flag small{font:600 10px/1.3 var(--sans); color:var(--muted)}
+  .login{display:none; gap:6px; margin-top:8px; pointer-events:auto}
+  .login input{flex:1; height:28px; padding:0 9px; border:1px solid var(--line); border-radius:8px;
+    background:var(--paper); color:var(--ink); font:600 11px var(--sans); outline:none}
+  .login input:focus{border-color:var(--accent)}
+  .login button{height:28px; padding:0 12px; border:0; border-radius:8px; background:var(--accent);
+    color:#fff; font:700 11px var(--sans); cursor:pointer}
+  .login button:hover{background:var(--accent2)}
 </style>
 </head>
 <body>
@@ -56,23 +63,37 @@
         <span class="v" id="rsrp" style="font:600 10px/1 var(--mono);color:var(--muted)">-- dBm</span></div>
       <div class="row"><span class="k">APN</span><span class="v warn" id="apn">mtnwap</span></div>
       <div class="flag"><span class="dot" id="dot"></span><small id="status">Detecting device&hellip;</small></div>
+      <div class="login" id="login">
+        <input id="pw" type="password" placeholder="admin password" autocomplete="off">
+        <button id="go">Unlock</button>
+      </div>
     </div>
   </div>
 <script>
   function setTheme(t){ document.documentElement.dataset.theme = t; }
-  async function refresh(){
-    try{
-      var a = window.pywebview && window.pywebview.api; if(!a||!a.snapshot) return;
-      var d = await a.snapshot(); if(!d) return;
-      if(d.model) model.textContent=d.model;
-      if(d.device) device.textContent=d.device;
-      if(d.fw) fw.textContent=d.fw;
-      if(d.apn){apn.textContent=d.apn; apn.className="v"+(d.apn==="internet"?" ok":" warn");}
-      if(d.rsrp) rsrp.textContent=d.rsrp+" dBm";
-      if(typeof d.bars==="number"){[...bars.children].forEach((b,i)=>b.classList.toggle("on",i<d.bars));}
-      if(d.status){status.textContent=d.status; dot.style.background=d.reachable?"var(--ok)":"var(--bad)";}
-    }catch(e){}
+  function apply(d){
+    if(!d) return;
+    if(d.model) model.textContent=d.model;
+    if(d.device) device.textContent=d.device;
+    if(d.fw) fw.textContent=d.fw;
+    if(d.apn){apn.textContent=d.apn; apn.className="v"+(d.apn==="internet"?" ok":" warn");}
+    if(d.rsrp) rsrp.textContent=d.rsrp+" dBm";
+    if(typeof d.bars==="number"){[...bars.children].forEach((b,i)=>b.classList.toggle("on",i<d.bars));}
+    if(d.status){status.textContent=d.status;
+      dot.style.background=d.authed?"var(--ok)":(d.reachable?"var(--warn)":"var(--bad)");}
+    login.style.display = d.needs_login ? "flex" : "none";
   }
+  async function refresh(){
+    try{ var a=window.pywebview&&window.pywebview.api; if(a&&a.snapshot) apply(await a.snapshot()); }catch(e){}
+  }
+  async function submitPw(){
+    var a=window.pywebview&&window.pywebview.api; if(!a||!a.set_password) return;
+    if(!pw.value) return;
+    go.disabled=true; status.textContent="Signing in…";
+    try{ apply(await a.set_password(pw.value)); pw.value=""; }catch(e){} go.disabled=false;
+  }
+  addEventListener("click",function(e){ if(e.target&&e.target.id==="go") submitPw(); });
+  addEventListener("keydown",function(e){ if(e.key==="Enter"&&document.activeElement===pw) submitPw(); });
   window.addEventListener("pywebviewready", refresh); setTimeout(refresh,400);
 </script>
 </body>
