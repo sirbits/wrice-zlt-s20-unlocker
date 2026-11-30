@@ -209,3 +209,40 @@ def pull_file(sh, our_ip_unused: str, remote_path: str, local_path: str, *,
             _cap(sh, "kill %s 2>/dev/null; true" % httpd_pid, settle=0.8)
     return {"ok": ok, "bytes": len(data), "local": local_path,
             "remote": remote_path, "error": err}
+
+
+def push_file(sh, serve_url: str, remote_path: str, *, timeout: float = 25.0) -> Dict:
+    """Push a file onto the device at an ARBITRARY path (what TR-069 cannot do).
+
+    The app already serves the file at ``serve_url`` (e.g.
+    ``http://<pc-lan-ip>:8720/files/<name>``); the device's busybox ``wget``
+    fetches it straight to ``remote_path``. No base64/nc needed.
+    """
+    out = _cap(sh, "wget -O '%s' '%s' 2>&1; echo RC=$?" % (remote_path, serve_url),
+               settle=min(timeout, 4.0))
+    ok = "RC=0" in out
+    size = ""
+    if ok:
+        size = _cap(sh, "ls -l '%s' 2>/dev/null" % remote_path, settle=0.6).strip()
+    return {"ok": ok, "remote": remote_path, "listing": size, "out": out.strip()[-300:]}
+
+
+def list_dir(sh, path: str = "/") -> Dict:
+    """List a device directory (ls -la). Returns raw lines for the file browser."""
+    import posixpath
+    path = path or "/"
+    raw = _cap(sh, "ls -la '%s' 2>&1" % path, settle=0.8)
+    entries = []
+    for ln in raw.splitlines():
+        ln = ln.rstrip()
+        if not ln or ln.startswith("total ") or ln.endswith(": No such file or directory"):
+            continue
+        parts = ln.split(None, 8)
+        if len(parts) >= 9:
+            name = parts[8]
+            is_dir = ln[:1] == "d"
+            entries.append({"name": name, "dir": is_dir, "mode": parts[0],
+                            "size": parts[4], "full": posixpath.normpath(
+                                posixpath.join(path, name)) if name not in (".", "..") else ""})
+    return {"ok": bool(entries) or "No such" not in raw, "path": path,
+            "entries": entries, "raw": raw[:400] if not entries else ""}

@@ -460,7 +460,8 @@ _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
 <div class="scroll"><table id="params"></table></div></div>
 
 <div class="card"><h3>Queue an RPC</h3>
-<div class="row"><select id="op" onchange="opChange()">
+<div class="row stoolbar" style="margin-bottom:9px"><label style="min-width:52px">RPC</label>
+<select id="op" onchange="opChange()" style="min-width:240px">
 <option value="get">GetParameterValues</option>
 <option value="set">SetParameterValues</option>
 <option value="getnames">GetParameterNames</option>
@@ -473,21 +474,23 @@ _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
 <option value="methods">GetRPCMethods</option>
 <option value="reboot">Reboot</option>
 <option value="factory">FactoryReset</option>
-</select>
-<select id="pdd" onchange="if(this.value)document.getElementById('pname').value=this.value" title="available parameters (from the device data model or presets)" style="min-width:200px"><option value="">pick a parameter...</option></select>
-<input id="pname" list="paramlist" placeholder="or type a parameter / object name" style="min-width:260px">
+</select></div>
+<div class="row stoolbar" style="margin-bottom:9px"><label style="min-width:52px">Param</label>
+<select id="pdd" onchange="if(this.value)document.getElementById('pname').value=this.value" title="available parameters (from the device data model or presets)" style="min-width:230px"><option value="">pick a parameter...</option></select>
+<input id="pname" list="paramlist" placeholder="or type a parameter / object name" style="flex:1;min-width:240px"></div>
+<div class="row stoolbar" id="rowopts" style="margin-bottom:9px">
 <input id="pval" list="vallist" placeholder="Value" style="display:none">
 <select id="ptype" style="display:none">
 <option value="string">string</option><option value="unsignedInt">unsignedInt</option>
 <option value="int">int</option><option value="boolean">boolean</option><option value="dateTime">dateTime</option></select>
 <select id="pnotif" style="display:none"><option value="0">Notification 0 (off)</option>
 <option value="1">1 (passive)</option><option value="2" selected>2 (active)</option></select>
-<label id="nextlbl" style="display:none"><input type="checkbox" id="pnext" checked> NextLevel</label>
+<label id="nextlbl" style="display:none;align-self:center"><input type="checkbox" id="pnext" checked> NextLevel</label>
 <input id="pnum" type="number" value="5" style="display:none;max-width:90px">
 <select id="pft" style="display:none">
 <option value="1 Vendor Configuration File">1 Vendor Configuration File</option>
-<option value="2 Vendor Log File">2 Vendor Log File</option></select>
-<button class="pri" onclick="queueOp()">Queue</button>
+<option value="2 Vendor Log File">2 Vendor Log File</option></select></div>
+<div class="row stoolbar"><button class="pri" onclick="queueOp()">Queue</button>
 <button onclick="clearPending()">Clear queue</button></div>
 <datalist id="paramlist"></datalist><datalist id="vallist"></datalist>
 <div id="q" class="sub" style="margin-top:8px"></div></div>
