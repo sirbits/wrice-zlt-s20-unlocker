@@ -180,80 +180,72 @@ def _telnet_filter(data: bytearray, devsock) -> bytes:
 
 
 _CSS = r"""<style>
-:root{--bg:#161a20;--panel:#1f252d;--panel2:#1a1f26;--line:#3a434f;--line2:#4e5a68;
---ink:#e4e8ed;--ink2:#ffffff;--muted:#a6b1bd;--accent:#64d8c6;--accentdim:#17211f;
---ok:#78dd98;--bad:#f0a0a0;--warn:#edcf8a;
+:root{--bg:#f1ece5;--panel:#ffffff;--panel2:#f8f4ef;--line:#e6ddd2;--line2:#d9ccbd;
+--ink:#2b2520;--ink2:#15110d;--muted:#8d8072;--accent:#c15f3c;--accent2:#a44d2d;--accentdim:#f7e9e1;
+--ok:#3f7d4f;--bad:#bf462e;--warn:#9a7216;
 --mono:"Cascadia Mono","JetBrains Mono","Consolas",ui-monospace,monospace;
 --sans:"Inter","Segoe UI",system-ui,sans-serif}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);font:14px/1.6 var(--mono);color:var(--ink);min-height:100vh}
-.wrap{max-width:1000px;margin:0 auto;padding:0 20px 56px}
+body{margin:0;background:var(--bg);font:14px/1.5 var(--sans);color:var(--ink);min-height:100vh}
+.wrap{max-width:880px;margin:0 auto;padding:0 22px 64px}
 .topbar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:14px;
-padding:9px 16px;margin:0 -16px 16px;background:var(--bg);border-bottom:1px solid var(--line)}
-.brand{font:600 13px var(--mono);color:var(--ink2);letter-spacing:.5px}.brand b{color:var(--muted)}
-.topbar nav{display:flex;gap:2px;margin-left:auto}
-.topbar nav a{font:600 13px var(--mono);color:var(--ink);text-decoration:none;padding:5px 11px;border:1px solid transparent}
-.topbar nav a:hover{color:var(--ink2);border-color:var(--line)}
-.topbar nav a.on{color:var(--ink2);border-color:var(--line2);background:var(--panel)}
-h1{font:600 16px/1.2 var(--mono);margin:14px 0 4px;color:var(--ink2);letter-spacing:.3px}
-h3{font:600 12px var(--mono);margin:0 0 10px;color:var(--ink2);text-transform:uppercase;letter-spacing:1px}
+padding:13px 22px;margin:0 -22px 22px;background:rgba(241,236,229,.92);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+.brand{font:700 15px var(--sans);color:var(--ink2);letter-spacing:-.2px}.brand b{color:var(--accent)}
+.topbar nav{display:flex;gap:4px;margin-left:auto}
+.topbar nav a{font:600 13px var(--sans);color:var(--muted);text-decoration:none;padding:6px 14px;border-radius:7px}
+.topbar nav a:hover{color:var(--ink);background:var(--panel2)}
+.topbar nav a.on{color:var(--accent);background:var(--accentdim)}
+h1{font:700 22px/1.2 var(--sans);margin:22px 0 18px;color:var(--ink2);letter-spacing:-.4px}
+h3{font:600 11px var(--sans);margin:0 0 14px;color:var(--muted);text-transform:uppercase;letter-spacing:1.2px}
 .sub{color:var(--muted);margin:0 0 14px;font-size:13px}
-.card{background:var(--panel);border:1px solid var(--line);padding:16px;margin:12px 0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px;margin:14px 0;box-shadow:0 1px 2px rgba(80,55,35,.04)}
 .card.pad0{padding:0}
-.row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 @media(max-width:720px){.grid{grid-template-columns:1fr}}
 a.btn,button,input,select,textarea{font:inherit}
-button,a.btn{background:#2b333d;color:var(--ink2);border:1px solid var(--line2);
-padding:7px 13px;cursor:pointer;text-decoration:none;display:inline-block;font-weight:600;font-size:13px}
-button:hover,a.btn:hover{background:#353f4b;border-color:#5a6676}
-button.pri{background:#1d3b36;border-color:var(--accent);color:#bff3ea}
-button.pri:hover{background:#244a43}
-button.danger{color:#cf9c9c;border-color:#4a3030}button.danger:hover{background:#231a1a}
+button,a.btn{background:var(--panel);color:var(--ink);border:1px solid var(--line2);border-radius:8px;
+padding:8px 15px;cursor:pointer;text-decoration:none;display:inline-block;font-weight:600;font-size:13px;transition:.12s}
+button:hover,a.btn:hover{background:var(--panel2);border-color:var(--muted)}
+button.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+button.pri:hover{background:var(--accent2);border-color:var(--accent2)}
+button.danger{color:var(--bad);border-color:#e7c3ba}button.danger:hover{background:#fbeee9}
 button:disabled{opacity:.4;cursor:default}
-input,select,textarea{border:1px solid var(--line2);padding:7px 10px;background:#0c1014;color:var(--ink2);font-size:13px}
-input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent)}
-input{min-width:150px}input::placeholder,textarea::placeholder{color:#6c7784}
-label{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.5px}
-pre,#term{background:#060708;color:#b7c0b9;border:1px solid var(--line);padding:11px;
+input,select,textarea{border:1px solid var(--line2);border-radius:8px;padding:8px 11px;background:var(--panel);color:var(--ink);font-size:13px}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accentdim)}
+input{min-width:150px}input::placeholder,textarea::placeholder{color:#b1a596}
+label{font-size:11px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.6px}
+pre{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:13px;
 font:12.5px/1.5 var(--mono);white-space:pre-wrap;word-break:break-word;overflow:auto}
-#term{height:52vh;cursor:text}
-#term .pfx{color:var(--accent)}#term .er{color:var(--bad)}#term .mut{color:var(--muted)}
-.termline{display:flex;gap:8px;align-items:center;background:#060708;border:1px solid var(--line);padding:5px 10px;margin-top:8px}
-.termline .ps{color:var(--accent);font:13px var(--mono)}
-.termline input{flex:1;font-family:var(--mono);border:none;background:transparent;padding:4px 0;min-width:0}
-.termline input:focus{border:none}
-.tag{font:600 11px var(--mono);padding:2px 7px;background:#0e1316;color:var(--accent);border:1px solid var(--line2)}
+#term{background:#0b0d10;border:1px solid var(--line2);border-radius:10px;padding:10px;height:56vh;cursor:text;overflow:hidden}
+.tag{font:600 11px var(--mono);padding:3px 9px;border-radius:6px;background:var(--accentdim);color:var(--accent2)}
 .ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.mut{color:var(--muted)}
 table{width:100%;border-collapse:collapse;font-size:13px}
-td,th{border-bottom:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
-th{color:var(--muted);font-weight:600;text-transform:uppercase;font-size:11px;letter-spacing:.5px;position:sticky;top:0;background:var(--panel)}
-tr:hover td{background:#283039}
-code{font-family:var(--mono);background:#11161b;color:#cdd6de;padding:1px 6px;border:1px solid var(--line2)}
+td,th{border-bottom:1px solid var(--line);padding:8px 11px;text-align:left;vertical-align:top}
+th{color:var(--muted);font-weight:700;text-transform:uppercase;font-size:10px;letter-spacing:.6px;position:sticky;top:0;background:var(--panel2)}
+tr:hover td{background:var(--panel2)}
+td code,code{font-family:var(--mono);background:var(--panel2);color:var(--accent2);padding:2px 6px;border-radius:5px;border:1px solid var(--line)}
 .scroll{max-height:46vh;overflow:auto}
-details summary{color:var(--muted);cursor:pointer}
-.kbd{font:11px var(--mono);background:#0e1215;border:1px solid var(--line2);padding:1px 5px;color:var(--muted)}
-.pill{display:inline-block;font:600 10px var(--mono);padding:2px 7px;border:1px solid var(--line2);color:var(--muted)}
-::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#1c2127}::-webkit-scrollbar-track{background:transparent}
+details summary{color:var(--muted);cursor:pointer;font-size:12px}
+.kbd{font:11px var(--mono);background:var(--panel2);border:1px solid var(--line2);border-radius:4px;padding:1px 6px;color:var(--muted)}
+.pill{display:inline-block;font:600 11px var(--sans);padding:3px 10px;border-radius:999px;border:1px solid var(--line2);color:var(--muted);background:var(--panel2)}
+::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#d9ccbd;border-radius:6px}::-webkit-scrollbar-track{background:transparent}
 </style>"""
 
-_LANDING = r"""<div class="wrap"><div class="topbar"><span class="brand">wrice <b>//</b> ZLT S20</span><nav><a href="/shell">shell</a><a href="/tr069">tr-069</a></nav></div><h1>Device console</h1><p class="sub">Local operator console for the parts that do not fit the app window. Everything is served locally.</p><div class="grid"><a class="card" href="/shell" style="text-decoration:none;color:inherit"><h3>Device shell</h3><p class="sub" style="margin:0">Root telnet/SSH, firmware dump, on-box nv/TR-069.</p></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit"><h3>TR-069 / ACS</h3><p class="sub" style="margin:0">Full CWMP ACS: every RPC, data-model browser, point-at-ACS.</p></a></div></div>"""
+_LANDING = r"""<div class="wrap"><h1>Console</h1><div class="grid"><a class="card" href="/shell" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device shell</h3><div style="font-weight:600;color:var(--ink)">Root terminal, firmware dump</div></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">TR-069 / ACS</h3><div style="font-weight:600;color:var(--ink)">CWMP ACS, point device</div></a></div></div>"""
 
-_SHELL = r"""<div class="wrap"><h1>Device shell</h1>
-<p class="sub">Real interactive root terminal to <span class="tag" id="host">...</span>,
-raw-bridged to the on-box telnet daemon over a WebSocket. The daemon is enabled
-the official way (telnetdEnable flag) before connecting - no injection. Type
-inline: keys, control chars and full-screen TUIs (vi/top) all pass through.</p>
-<div class="card pad0" style="padding:12px">
-<div class="row" style="justify-content:space-between;margin-bottom:10px">
-<div class="row"><span class="pill" id="connpill">offline</span><span id="st" class="sub"></span></div>
-<div><button class="pri" id="recon" onclick="connect()">Reconnect</button>
-<button onclick="term.reset()">Clear</button></div></div>
-<div id="term" style="height:60vh;padding:6px;border:1px solid var(--line);background:#060708"></div></div>
-<div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Firmware</h3>
-<div><button onclick="fwList()">List partitions</button>
-<button onclick="fwDump('')">Dump all to Desktop</button></div></div>
-<span id="fwst" class="sub"></span><table id="fwtbl"></table></div>
+_SHELL = r"""<div class="wrap">
+<div class="row" style="justify-content:space-between;margin:22px 0 14px">
+<h1 style="margin:0">Shell <span class="tag" id="host" style="vertical-align:middle">...</span></h1>
+<div class="row"><span class="pill" id="connpill">offline</span><span id="st" class="sub" style="margin:0"></span></div></div>
+<div id="term"></div>
+<div class="row" style="justify-content:space-between;margin-top:12px">
+<div class="row"><button class="pri" id="recon" onclick="connect()">Reconnect</button>
+<button onclick="term.reset()">Clear</button></div>
+<div class="row"><span id="fwst" class="sub" style="margin:0"></span>
+<button onclick="fwList()">Partitions</button>
+<button onclick="fwDump('')">Dump firmware</button></div></div>
+<table id="fwtbl" style="margin-top:10px"></table>
 </div>
 <link rel="stylesheet" href="/vendor/xterm.css">
 <script src="/vendor/xterm.js"></script>
@@ -297,10 +289,8 @@ async function fwDump(dev){var s=document.getElementById('fwst');s.textContent='
 fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').textContent=d.host);
 </script>"""
 
-_TR069 = r"""<div class="wrap"><h1>TR-069 / CWMP ACS</h1>
-<p class="sub">Full ACS. Point the CPE's <code>ManagementServer.URL</code> at
-<code id="acs">...</code> (on this unit via the shell: <code>nv set tr069_ServerURL</code>),
-or press <b>Connection Request</b> below to make it connect now.</p>
+_TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
+<div style="display:none"><code id="acs"></code></div>
 
 <div class="card"><div class="row" style="justify-content:space-between">
 <div><span class="pill">ACS</span> <code id="acs2">...</code></div>
@@ -309,11 +299,7 @@ or press <b>Connection Request</b> below to make it connect now.</p>
 <button class="pri" onclick="connReq()">Connection Request</button></div></div>
 <div id="crst" class="sub" style="margin-top:6px"></div></div>
 
-<div class="card"><h3>Point this device at the ACS &mdash; web API, no shell</h3>
-<p class="sub">Uses the firmware's hidden <code>setTR069Config</code> goform (handled by
-goahead, not shown in the stock UI). Sets <code>tr069_ServerURL</code> to this ACS and
-enables TR-069; a reboot (or a shell <code>netcwmpd</code> restart) applies it. Signed in
-through the desktop app.</p>
+<div class="card"><h3>Point device at this ACS</h3>
 <div class="row">
 <input id="seturl" placeholder="ACS URL (blank = this ACS)" style="min-width:300px">
 <button class="pri" onclick="pointAcs()">Set ACS on device</button>
@@ -366,8 +352,6 @@ through the desktop app.</p>
 <div id="q" class="sub" style="margin-top:8px"></div></div>
 
 <div class="card"><h3>Push a file (Download RPC)</h3>
-<p class="sub">Drop a file in <code>gui/push-files/</code>, then queue a Download: the CPE
-fetches it from this ACS and applies it as root. Push busybox/config/firmware - no CGI.</p>
 <div class="row"><select id="pf"></select>
 <select id="ft"><option value="1 Firmware Upgrade Image">1 Firmware Upgrade Image</option>
 <option value="3 Vendor Configuration File">3 Vendor Configuration File</option>
