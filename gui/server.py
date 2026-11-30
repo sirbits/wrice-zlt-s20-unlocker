@@ -244,68 +244,90 @@ details summary{color:var(--muted);cursor:pointer;font-size:12px}
 .kbd{font:11px var(--mono);background:var(--panel2);border:1px solid var(--line2);border-radius:4px;padding:1px 6px;color:var(--muted)}
 .pill{display:inline-block;font:600 11px var(--sans);padding:3px 10px;border-radius:999px;border:1px solid var(--line2);color:var(--muted);background:var(--panel2)}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#d9ccbd}::-webkit-scrollbar-track{background:transparent}
-/* web console = square corners (app window stays rounded; that is separate) */
-.card,button,a.btn,input,select,textarea,.tag,.pill,pre,#term,code,.kbd,.topbar nav a,#term canvas{border-radius:0 !important}
-/* toolbar: uniform control height, clean alignment */
+/* uniform control height for EVERY button/input/select across all views */
+button,a.btn,input:not([type=checkbox]):not([type=radio]),select{height:36px;line-height:1}
+button,a.btn{display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
+input[type=file]{padding:6px 10px}
 .stoolbar{align-items:center}
-.stoolbar select,.stoolbar button{height:36px;line-height:1;padding-top:0;padding-bottom:0}
+/* professional form + section system (device-agnostic; no hardcoded content) */
+.cardhead{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;
+padding-bottom:13px;margin-bottom:18px;border-bottom:1px solid var(--line)}
+.cardhead h3,.card>h3:first-child{margin:0}
+.card>h3:first-child{padding-bottom:13px;margin-bottom:18px;border-bottom:1px solid var(--line)}
+.field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.field>label{font-size:10px}
+.field>input,.field>select,.field>textarea{width:100%;min-width:0}
+.fgrid{display:grid;gap:14px 16px;align-items:end}
+.fgrid.c2{grid-template-columns:1fr 1fr}
+.fgrid.c3{grid-template-columns:1fr 1fr 1fr}
+.fgrid .full{grid-column:1/-1}
+@media(max-width:760px){.fgrid.c2,.fgrid.c3{grid-template-columns:1fr}}
+.subpanel{background:var(--panel2);border:1px solid var(--line);padding:18px}
+.subpanel>.ph{font:700 10px var(--sans);text-transform:uppercase;letter-spacing:.9px;color:var(--ink2);margin:0 0 14px}
+.hint{color:var(--muted);font-size:12px;line-height:1.5}
+/* web console = square corners (app window stays rounded; that is separate) */
+.card,button,a.btn,input,select,textarea,.tag,.pill,pre,#term,code,.kbd,.topbar nav a,#term canvas,.subpanel{border-radius:0 !important}
 </style>"""
 
 _LANDING = r"""<div class="wrap"><h1>Console</h1><div class="grid"><a class="card" href="/device" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device controls</h3><div style="font-weight:600;color:var(--ink)">APN, network mode, operator, band, antenna</div></a><a class="card" href="/shell" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device shell</h3><div style="font-weight:600;color:var(--ink)">Root terminal (telnet / SSH)</div></a><a class="card" href="/firmware" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Firmware</h3><div style="font-weight:600;color:var(--ink)">Partitions, dump to Desktop</div></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">TR-069 / ACS</h3><div style="font-weight:600;color:var(--ink)">CWMP ACS, point device</div></a></div></div>"""
 
 _DEVICE = r"""<div class="wrap">
-<div class="row" style="justify-content:space-between;margin:22px 0 14px">
+<div class="row" style="justify-content:space-between;margin:22px 0 16px">
 <h1 style="margin:0">Device</h1>
-<div class="row"><span id="dst" class="sub" style="margin:0"></span>
+<div class="row"><span id="dst" class="hint"></span>
 <button class="pri" onclick="loadStatus()">Refresh</button></div></div>
 
 <div class="card pad0" style="padding:0">
-<table id="stat"><tr><td class="sub" style="padding:14px">Press Refresh to read the device.</td></tr></table></div>
+<table id="stat"><tr><td class="hint" style="padding:16px">Press Refresh to read the device.</td></tr></table></div>
 
 <div class="grid">
 <div class="card"><h3>APN</h3>
-<div class="row"><input id="apn_name" placeholder="profile name" style="min-width:130px">
-<input id="apn_apn" placeholder="apn (e.g. internet)" style="min-width:150px"></div>
-<div class="row" style="margin-top:8px"><select id="apn_auth"><option value="0">no auth</option><option value="1">PAP</option><option value="2">CHAP</option></select>
-<input id="apn_user" placeholder="user (optional)" style="min-width:110px">
-<input id="apn_pass" placeholder="pass (optional)" style="min-width:110px"></div>
-<div class="row" style="margin-top:10px"><button class="pri" onclick="setApn()">Apply APN</button><span id="apn_st" class="sub" style="margin:0"></span></div></div>
+<div class="fgrid c2">
+<div class="field"><label>Profile name</label><input id="apn_name" placeholder="profile name"></div>
+<div class="field"><label>APN</label><input id="apn_apn" placeholder="e.g. internet"></div>
+<div class="field"><label>Authentication</label><select id="apn_auth"><option value="0">no auth</option><option value="1">PAP</option><option value="2">CHAP</option></select></div>
+<div class="field"><label>User (optional)</label><input id="apn_user" placeholder="user"></div>
+<div class="field full"><label>Password (optional)</label><input id="apn_pass" placeholder="pass"></div></div>
+<div class="row" style="margin-top:16px"><button class="pri" onclick="setApn()">Apply APN</button><span id="apn_st" class="hint"></span></div></div>
 
 <div class="card"><h3>Network mode</h3>
-<div class="row"><select id="bearer"><option value="NETWORK_auto">Auto (2G/3G/4G)</option>
+<div class="field"><label>Radio access</label><select id="bearer"><option value="NETWORK_auto">Auto (2G/3G/4G)</option>
 <option value="WCDMA_LTE">3G/4G (no 2G)</option>
 <option value="GSM_WCDMA">2G/3G (no 4G)</option>
 <option value="Only_LTE">4G / LTE only</option>
 <option value="Only_WCDMA">3G only</option>
-<option value="Only_GSM">2G only</option></select>
-<button class="pri" onclick="setBearer()">Apply</button><span id="bearer_st" class="sub" style="margin:0"></span></div></div>
+<option value="Only_GSM">2G only</option></select></div>
+<div class="row" style="margin-top:16px"><button class="pri" onclick="setBearer()">Apply</button><span id="bearer_st" class="hint"></span></div></div>
 </div>
 
 <div class="card"><h3>Operator</h3>
-<div class="row"><button onclick="scanNet()">Scan operators</button>
-<select id="plmn" style="min-width:220px"><option value="">(scan first)</option></select>
-<input id="rat" placeholder="RAT (7=LTE)" value="7" style="max-width:120px">
-<button class="pri" onclick="selNet()">Select</button>
-<button onclick="diagNet()" title="read the firmware's real network-select goform from its web JS">Diagnose</button>
-<span id="net_st" class="sub" style="margin:0"></span></div>
-<div id="scanres" class="sub" style="margin-top:8px"></div></div>
+<div class="fgrid c3">
+<div class="field"><label>Operator (scan first)</label><select id="plmn"><option value="">(scan first)</option></select></div>
+<div class="field"><label>RAT</label><input id="rat" placeholder="7 = LTE" value="7"></div>
+<div class="field"><label>&nbsp;</label><div class="row"><button class="pri" onclick="selNet()">Select</button>
+<button onclick="scanNet()">Scan</button>
+<button onclick="diagNet()" title="read the firmware's real network-select goform from its web JS">Diagnose</button></div></div></div>
+<div class="row" style="margin-top:12px"><span id="net_st" class="hint"></span></div>
+<div id="scanres" class="hint" style="margin-top:6px"></div></div>
 
 <div class="grid">
 <div class="card"><h3>Band lock</h3>
-<div id="bandboxes" class="row" style="gap:8px 14px;flex-wrap:wrap"><span class="sub" style="margin:0">loading supported bands...</span></div>
-<div class="row" style="margin-top:10px"><button class="pri" onclick="setBand()">Lock selected</button>
-<button onclick="clearBand()">Clear lock (all bands)</button><span id="band_st" class="sub" style="margin:0"></span></div>
-<div id="band_res" class="sub" style="margin-top:8px"></div></div>
+<div id="bandboxes" class="row" style="gap:10px 16px;flex-wrap:wrap"><span class="hint">loading supported bands...</span></div>
+<div class="row" style="margin-top:16px"><button class="pri" onclick="setBand()">Lock selected</button>
+<button onclick="clearBand()">Clear lock (all bands)</button><span id="band_st" class="hint"></span></div>
+<div id="band_res" class="hint" style="margin-top:8px"></div></div>
 
 <div class="card"><h3>Antenna / Tx power</h3>
-<div class="row"><select id="ant"><option value="0">Auto</option><option value="1">Internal</option><option value="2">External</option></select>
-<input id="txp" placeholder="lte_txpower (optional)" style="min-width:140px">
-<button class="pri" onclick="setAnt()">Apply</button><span id="ant_st" class="sub" style="margin:0"></span></div></div>
+<div class="fgrid c2">
+<div class="field"><label>Antenna</label><select id="ant"><option value="0">Auto</option><option value="1">Internal</option><option value="2">External</option></select></div>
+<div class="field"><label>Tx power (optional)</label><input id="txp" placeholder="lte_txpower"></div></div>
+<div class="row" style="margin-top:16px"><button class="pri" onclick="setAnt()">Apply</button><span id="ant_st" class="hint"></span></div></div>
 </div>
 
 <div class="card"><h3>SIM / login lock code</h3>
-<div class="row"><input id="lock" placeholder="lock code" style="min-width:160px">
-<button class="pri" onclick="setLock()">Set lock code</button><span id="lock_st" class="sub" style="margin:0"></span></div></div>
+<div class="fgrid c2">
+<div class="field"><label>Lock code</label><input id="lock" placeholder="lock code"></div></div>
+<div class="row" style="margin-top:16px"><button class="pri" onclick="setLock()">Set lock code</button><span id="lock_st" class="hint"></span></div></div>
 </div>
 <script>
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
@@ -432,36 +454,36 @@ fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').tex
 _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
 <div style="display:none"><code id="acs"></code></div>
 
-<div class="card"><div class="row" style="justify-content:space-between">
-<div><span class="pill">ACS</span> <code id="acs2">...</code></div>
-<div class="row"><input id="cru" placeholder="CR user" style="min-width:90px">
-<input id="crp" type="password" placeholder="CR pass" style="min-width:90px">
-<button class="pri" onclick="connReq()">Connection Request</button></div></div>
-<div id="crst" class="sub" style="margin-top:6px"></div></div>
-
-<div class="card"><h3>Point device at this ACS</h3>
-<div class="row">
-<input id="seturl" placeholder="ACS URL (blank = this ACS)" style="min-width:300px">
+<div class="card">
+<div class="cardhead"><h3>Auto Configuration Server</h3>
+<div class="row"><span class="pill">ACS</span> <code id="acs2">...</code></div></div>
+<div class="fgrid c3">
+<div class="field full"><label>Point device at ACS URL</label>
+<input id="seturl" placeholder="ACS URL (blank = this ACS)"></div>
+<div class="field"><label>Connection-request user</label><input id="cru" placeholder="auto-filled"></div>
+<div class="field"><label>Connection-request password</label><input id="crp" type="password" placeholder="auto-filled"></div></div>
+<div class="row" style="margin-top:16px">
 <button class="pri" onclick="pointAcs()">Set ACS on device</button>
-<span id="setst" class="sub"></span></div>
-<div id="devcfg" class="sub" style="margin-top:6px"></div></div>
+<button onclick="connReq()">Connection Request</button>
+<span id="setst" class="hint"></span><span id="crst" class="hint"></span></div>
+<div id="devcfg" class="hint" style="margin-top:10px"></div></div>
 
 <div class="grid">
 <div class="card"><h3>Last Inform</h3>
-<div id="inform" class="sub">No device has connected yet.</div>
-<div id="rpcm" class="sub" style="margin-top:6px"></div></div>
+<div id="inform" class="hint">No device has connected yet.</div>
+<div id="rpcm" class="hint" style="margin-top:8px"></div></div>
 <div class="card"><h3>Operation result log</h3>
 <div id="results" class="scroll" style="font:12px var(--mono)"></div></div>
 </div>
 
-<div class="card"><div class="row" style="justify-content:space-between">
-<h3 style="margin:0">Data model <span class="pill" id="pcount"></span></h3>
-<input id="filter" placeholder="filter parameters..." oninput="renderParams()" style="min-width:200px"></div>
+<div class="card"><div class="cardhead"><h3>Data model <span class="pill" id="pcount"></span></h3>
+<input id="filter" placeholder="filter parameters..." oninput="renderParams()" style="min-width:220px"></div>
 <div class="scroll"><table id="params"></table></div></div>
 
 <div class="card"><h3>Queue an RPC</h3>
-<div class="row stoolbar" style="margin-bottom:9px"><label style="min-width:52px">RPC</label>
-<select id="op" onchange="opChange()" style="min-width:240px">
+<div class="fgrid c3">
+<div class="field"><label>Method</label>
+<select id="op" onchange="opChange()">
 <option value="get">GetParameterValues</option>
 <option value="set">SetParameterValues</option>
 <option value="getnames">GetParameterNames</option>
@@ -475,45 +497,51 @@ _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
 <option value="reboot">Reboot</option>
 <option value="factory">FactoryReset</option>
 </select></div>
-<div class="row stoolbar" style="margin-bottom:9px"><label style="min-width:52px">Param</label>
-<select id="pdd" onchange="if(this.value)document.getElementById('pname').value=this.value" title="available parameters (from the device data model or presets)" style="min-width:230px"><option value="">pick a parameter...</option></select>
-<input id="pname" list="paramlist" placeholder="or type a parameter / object name" style="flex:1;min-width:240px"></div>
-<div class="row stoolbar" id="rowopts" style="margin-bottom:9px">
+<div class="field"><label>Parameter (from data model)</label>
+<select id="pdd" onchange="if(this.value)document.getElementById('pname').value=this.value" title="available parameters (from the device data model or presets)"><option value="">pick a parameter...</option></select></div>
+<div class="field"><label>Parameter / object name</label>
+<input id="pname" list="paramlist" placeholder="or type a parameter / object name"></div></div>
+<div class="row" id="rowopts" style="margin-top:14px">
 <input id="pval" list="vallist" placeholder="Value" style="display:none">
 <select id="ptype" style="display:none">
 <option value="string">string</option><option value="unsignedInt">unsignedInt</option>
 <option value="int">int</option><option value="boolean">boolean</option><option value="dateTime">dateTime</option></select>
 <select id="pnotif" style="display:none"><option value="0">Notification 0 (off)</option>
 <option value="1">1 (passive)</option><option value="2" selected>2 (active)</option></select>
-<label id="nextlbl" style="display:none;align-self:center"><input type="checkbox" id="pnext" checked> NextLevel</label>
+<label id="nextlbl" style="display:none;align-items:center;gap:6px"><input type="checkbox" id="pnext" checked style="height:auto;width:auto"> NextLevel</label>
 <input id="pnum" type="number" value="5" style="display:none;max-width:90px">
 <select id="pft" style="display:none">
 <option value="1 Vendor Configuration File">1 Vendor Configuration File</option>
 <option value="2 Vendor Log File">2 Vendor Log File</option></select></div>
-<div class="row stoolbar"><button class="pri" onclick="queueOp()">Queue</button>
+<div class="row" style="margin-top:14px"><button class="pri" onclick="queueOp()">Queue</button>
 <button onclick="clearPending()">Clear queue</button></div>
 <datalist id="paramlist"></datalist><datalist id="vallist"></datalist>
-<div id="q" class="sub" style="margin-top:8px"></div></div>
+<div id="q" class="hint" style="margin-top:10px"></div></div>
 
 <div class="card"><h3>Files &mdash; device &harr; ACS</h3>
 <div class="grid">
-<div><div class="sub" style="margin:0 0 7px"><b style="color:var(--ink)">Send to device</b> (Download)</div>
-<div class="row"><input type="file" id="fileUp" onchange="uploadLocal()" title="pick a file from your computer"></div>
-<div class="row" style="margin-top:8px"><select id="pf"></select>
-<select id="ft"><option value="1 Firmware Upgrade Image">Firmware (flashes)</option>
+<div class="subpanel"><div class="ph">Send to device (Download)</div>
+<div class="field"><label>File from your computer</label>
+<input type="file" id="fileUp" onchange="uploadLocal()" title="pick a file from your computer"></div>
+<div class="fgrid c2" style="margin-top:14px">
+<div class="field"><label>Staged file</label><select id="pf"></select></div>
+<div class="field"><label>Destination type</label><select id="ft">
+<option value="1 Firmware Upgrade Image">Firmware (flashes)</option>
 <option value="3 Vendor Configuration File">Vendor config (applies)</option>
-<option value="2 Web Content">Web content</option></select>
-<button class="pri" onclick="pushFile()">Send</button></div>
-<div id="pfst" class="sub" style="margin-top:6px"></div>
-<div class="sub" style="margin-top:4px">Pick a file from your PC (or one already in <code>gui/push-files/</code>). Destination on the device is set by the file type - TR-069 has no arbitrary paths (use Shell for that).</div></div>
-<div><div class="sub" style="margin:0 0 7px"><b style="color:var(--ink)">Get from device</b> (Upload)</div>
-<div class="row"><select id="upft"><option value="1 Vendor Configuration File">Vendor config</option>
-<option value="2 Vendor Log File">Vendor log</option></select>
-<input id="upname" placeholder="save as (optional)" style="min-width:140px">
-<button class="pri" onclick="getFromDevice()">Request</button></div>
-<div id="upst" class="sub" style="margin-top:6px"></div></div>
+<option value="2 Web Content">Web content</option></select></div></div>
+<div class="row" style="margin-top:14px"><button class="pri" onclick="pushFile()">Send</button>
+<span id="pfst" class="hint"></span></div>
+<div class="hint" style="margin-top:10px">Pick a file from your PC (or one already in <code>gui/push-files/</code>). Destination on the device is set by the file type - TR-069 has no arbitrary paths (use Shell for that).</div></div>
+<div class="subpanel"><div class="ph">Get from device (Upload)</div>
+<div class="fgrid c2">
+<div class="field"><label>What to fetch</label><select id="upft">
+<option value="1 Vendor Configuration File">Vendor config</option>
+<option value="2 Vendor Log File">Vendor log</option></select></div>
+<div class="field"><label>Save as</label><input id="upname" placeholder="optional"></div></div>
+<div class="row" style="margin-top:14px"><button class="pri" onclick="getFromDevice()">Request</button>
+<span id="upst" class="hint"></span></div></div>
 </div>
-<div id="recvlist" class="sub" style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px"></div></div>
+<div id="recvlist" class="hint" style="margin-top:16px;border-top:1px solid var(--line);padding-top:12px"></div></div>
 </div>
 <script>
 var PARAMS={},CRURL='';
