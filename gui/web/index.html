@@ -74,12 +74,8 @@
      milky. Each panel paints and frosts only its own area. */
   .back{
     position:fixed; top:0; bottom:0; z-index:0; pointer-events:none;
-    background:linear-gradient(160deg,#ffffff 0%,#fefdfc 54%,#fdfbfa 100%);
-    border:1px solid rgba(255,255,255,.78);
-    box-shadow:inset 0 1px 0 rgba(255,255,255,.95),
-               0 0 0 1px rgba(255,255,255,.24);
-    -webkit-backdrop-filter:blur(18px) saturate(140%);
-    backdrop-filter:blur(18px) saturate(140%);
+    background:#ffffff;
+    border:1px solid rgba(0,0,0,.06);
   }
   /* 38px rail + 6px padding on each side = 44; the 6px grid gap stays clear */
   #backl{left:0; right:44px; border-radius:var(--rad) 0 0 var(--rad)}
@@ -94,14 +90,7 @@
   /* ---- left: main display column ---- */
   .main{
     position:relative; z-index:1; isolation:isolate;
-    background:
-      linear-gradient(172deg,#ffffff 0%,#ffffff 58%,#fdfcfb 100%),
-      radial-gradient(120% 90% at 0% 0%,rgba(255,196,166,.10),rgba(255,196,166,0) 62%),
-      radial-gradient(120% 90% at 100% 100%,rgba(150,178,222,.09),rgba(150,178,222,0) 64%);
-    /* blurs the pane's own tint layers; the desktop behind is composited by
-       Windows, so on a transparent window this reads as frosted glass */
-    -webkit-backdrop-filter:blur(26px) saturate(180%) brightness(1.03);
-    backdrop-filter:blur(26px) saturate(180%) brightness(1.03);
+    background:#ffffff;
     border:1px solid var(--rim); border-radius:var(--rad-in);
     /* lit top edge, shaded bottom inside, crisp outer hairline, deep lift */
     box-shadow:inset 0 1px 0 var(--glint),inset 0 -20px 34px -22px rgba(96,120,156,.20),
@@ -184,9 +173,7 @@
   .btn{
     flex:none; height:34px; border-radius:var(--rad-in); cursor:pointer;
     border:1px solid var(--rim);
-    background:linear-gradient(168deg,#ffffff 0%,#fdfdfd 78%,#fbfbfa 100%);
-    -webkit-backdrop-filter:blur(26px) saturate(170%);
-    backdrop-filter:blur(26px) saturate(170%);
+    background:#ffffff;
     color:var(--muted);
     box-shadow:inset 0 1px 0 var(--glint),inset 0 -8px 12px -10px rgba(96,120,156,.28),
                0 0 0 1px var(--edge),var(--shadow-sm);
