@@ -11,6 +11,28 @@ import hashlib
 from typing import Any, Dict, Iterable, Optional, Union
 
 import requests
+from requests.adapters import HTTPAdapter
+
+
+class _SourceBindAdapter(HTTPAdapter):
+    """Pin outgoing connections to a local source address.
+
+    Needed when a second unit is reached over a different interface (e.g.
+    USB-RNDIS) but answers on the SAME management IP (192.168.1.1) as the first:
+    only binding the egress interface routes the request to the right box.
+    """
+
+    def __init__(self, source_ip: str, **kw: Any) -> None:
+        self._src = (source_ip, 0)
+        super().__init__(**kw)
+
+    def init_poolmanager(self, *a: Any, **kw: Any):  # type: ignore[override]
+        kw["source_address"] = self._src
+        return super().init_poolmanager(*a, **kw)
+
+    def proxy_manager_for(self, *a: Any, **kw: Any):  # type: ignore[override]
+        kw["source_address"] = self._src
+        return super().proxy_manager_for(*a, **kw)
 
 
 class ApiError(RuntimeError):
@@ -73,14 +95,21 @@ class ZltClient:
         *,
         scheme: str = "http",
         timeout: float = 10.0,
+        source_ip: Optional[str] = None,
     ) -> None:
         self.host = host
         self.base = f"{scheme}://{host}"
         self.timeout = timeout
+        self.source_ip = source_ip or None
         self.token: Optional[str] = None
         self._logged_in = False
 
         self.session = requests.Session()
+        if self.source_ip:
+            # Bind every request to this interface, so two units that share
+            # 192.168.1.1 over Wi-Fi and USB-RNDIS stay apart.
+            self.session.mount("http://", _SourceBindAdapter(self.source_ip))
+            self.session.mount("https://", _SourceBindAdapter(self.source_ip))
         # The UI sends this Referer on every call; the firmware checks it.
         self.session.headers.update(
             {

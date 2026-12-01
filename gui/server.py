@@ -107,6 +107,10 @@ class _State:
     def __init__(self, device_host: str, password: Optional[str]):
         self.device_host = device_host
         self.device_hosts = [device_host]
+        # Local source IP to bind outgoing traffic to, so a second unit that
+        # shares 192.168.1.1 over another link (USB-RNDIS) is reached on its own
+        # interface. "" means let the OS route (single-unit case).
+        self.device_source = ""
         self.username = "admin"
         self.password = password
         self.lock = threading.Lock()
@@ -120,7 +124,8 @@ class _State:
         self.acs = acsmod.Acs()
 
     def client(self) -> ZltClient:
-        c = ZltClient(self.device_host, timeout=6.0)
+        c = ZltClient(self.device_host, timeout=6.0,
+                      source_ip=self.device_source or None)
         if self.password is not None:
             try:
                 c.login(self.password, username=self.username)
@@ -148,7 +153,8 @@ class _State:
                 raise RuntimeError(
                     "login failed (%s); enter the password or reset the lockout"
                     % self._auth_err)
-            c = ZltClient(self.device_host, timeout=6.0)
+            c = ZltClient(self.device_host, timeout=6.0,
+                          source_ip=self.device_source or None)
             wc = devices.read_web_config(c)
             enc = True if wc.password_encode in (None, True) else wc.password_encode
             pw = self.password if self.password is not None else "admin"
@@ -413,16 +419,21 @@ async function populate(){
     var sel=document.getElementById('devsel');if(!sel)return;
     var o='';(d.candidates||[]).forEach(function(c){
       var extra=(c.label&&c.label!=='current'&&c.label!=='saved')?' ('+c.label+')':'';
-      o+='<option value="'+c.ip+'"'+(c.ip===d.host?' selected':'')+'>'+dot(c.up)+c.ip+extra+'</option>';});
+      // Value carries ip|source: two boxes can share 192.168.1.1, so the source
+      // interface is what tells them apart.
+      var val=c.ip+'|'+(c.source||'');
+      var cur=c.current||(c.ip===d.host&&(c.source||'')===(d.source||''));
+      o+='<option value="'+val+'"'+(cur?' selected':'')+'>'+dot(c.up)+c.ip+extra+'</option>';});
     o+='<option value="__add__">+ add device by IP...</option>';
     sel.innerHTML=o;
   }catch(e){}
 }
 window.switchDev=async function(v){
       if(v==='__add__'){await populate();var ip=prompt('Second device IP:');
-    if(!ip)return;v=ip;}
+    if(!ip)return;v=ip+'|';}
+  var parts=String(v).split('|');var host=parts[0];var source=parts[1]||'';
   try{var r=await (await fetch('/api/device/host',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({host:v})})).json();
+    body:JSON.stringify({host:host,source:source})})).json();
     if(r.ok)location.reload();else{alert(r.error||'could not switch');populate();}}catch(e){}
 };
 populate();
@@ -2233,36 +2244,27 @@ class _Handler(BaseHTTPRequestHandler):
                 "usb": usb, "link": link, "recommended": rec}
 
     def _link_type(self, host):
-        """'usb' | 'wifi' | 'lan' | None - which local adapter reaches the device."""
-        if os.name != "nt":
-            return None
+        """'usb' | 'wifi' | 'lan' | None - which local adapter reaches the device.
+
+        Reuses discover.local_links(), which classifies by the adapter's
+        hardware description, so a USB-RNDIS link (named "Ethernet") is not
+        mistaken for a wired LAN.
+        """
         try:
-            import subprocess
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.connect((host, 9))
             local_ip = s.getsockname()[0]
             s.close()
-            out = subprocess.run(
-                ["netsh", "interface", "ip", "show", "addresses"],
-                capture_output=True, text=True, timeout=4).stdout
-            name = None
-            for block in out.split("Configuration for interface"):
-                if local_ip in block and '"' in block:
-                    name = block.split('"')[1]
-                    break
-            if not name:
-                return None
-            low = name.lower()
-            if any(w in low for w in ("rndis", "remote ndis", "internet sharing",
-                                      "usb")):
-                return "usb"
-            if any(w in low for w in ("wi-fi", "wifi", "wireless", "wlan")):
-                return "wifi"
-            if any(w in low for w in ("ethernet", "lan", "local area")):
-                return "lan"
-            return None
         except Exception:  # noqa: BLE001
             return None
+        try:
+            from zlts20 import discover as disc
+            for l in disc.local_links():
+                if l.get("ip") == local_ip or disc.same_subnet(l.get("ip", ""), host):
+                    return l.get("kind") or None
+        except Exception:  # noqa: BLE001
+            return None
+        return None
 
     def _shell_open(self, b):
         st = self.state
@@ -2278,7 +2280,7 @@ class _Handler(BaseHTTPRequestHandler):
                         return self._shell_fallback({
                             "ok": False, "needs_reboot": res.get("needs_reboot"),
                             "error": res.get("error") or "adbd enabled but port 5555 not listening"})
-                    sh = shmod.open_shell(st.device_host, "adb")
+                    sh = shmod.open_shell(st.device_host, "adb", source_ip=st.device_source or None)
                     banner = sh.exec("uname -a; id")
                     st.shell, st.shell_transport = sh, "adb"
                     return {"ok": True, "transport": "adb", "banner": banner}
@@ -2291,7 +2293,7 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._shell_fallback({
                         "ok": False, "needs_reboot": res["needs_reboot"],
                         "error": "daemon enabled but port not listening"})
-                sh = shmod.open_shell(st.device_host, open_t, password=pw)
+                sh = shmod.open_shell(st.device_host, open_t, password=pw, source_ip=st.device_source or None)
                 banner = sh.exec("") if open_t == "telnet" else sh.exec("uname -a; id")
                 st.shell, st.shell_transport = sh, open_t
                 return {"ok": True, "transport": open_t, "banner": banner}
@@ -2317,20 +2319,20 @@ class _Handler(BaseHTTPRequestHandler):
                     port = None
                     end = _t.time() + 150
                     while _t.time() < end:
-                        port = shmod.first_open(st.device_host, shmod.ADB_PORTS)
+                        port = shmod.first_open(st.device_host, shmod.ADB_PORTS, source_ip=st.device_source or None)
                         if port:
                             break
                         _t.sleep(4)
                     if not port:
                         return {"ok": False, "error": "adbd still not listening after reboot"}
-                    sh = shmod.open_shell(st.device_host, "adb")
+                    sh = shmod.open_shell(st.device_host, "adb", source_ip=st.device_source or None)
                     banner = sh.exec("uname -a; id")
                     st.shell, st.shell_transport = sh, "adb"
                     return {"ok": True, "transport": "adb", "banner": banner}
                 res = shmod.reboot_apply(c, st.device_host, want_ssh=(transport == "ssh"))
                 if not res["transport"]:
                     return {"ok": False, "error": res["error"]}
-                sh = shmod.open_shell(st.device_host, res["transport"], password=pw)
+                sh = shmod.open_shell(st.device_host, res["transport"], password=pw, source_ip=st.device_source or None)
                 banner = sh.exec("") if res["transport"] == "telnet" else sh.exec("uname -a; id")
                 st.shell, st.shell_transport = sh, res["transport"]
                 return {"ok": True, "transport": res["transport"], "banner": banner}
@@ -2349,7 +2351,7 @@ class _Handler(BaseHTTPRequestHandler):
                 res = shmod.inject_start(c, st.device_host, at, want_ssh=(transport == "ssh"))
                 if not res["transport"]:
                     return {"ok": False, "error": res["error"]}
-                sh = shmod.open_shell(st.device_host, res["transport"], password=pw)
+                sh = shmod.open_shell(st.device_host, res["transport"], password=pw, source_ip=st.device_source or None)
                 banner = sh.exec("") if res["transport"] == "telnet" else sh.exec("uname -a; id")
                 st.shell, st.shell_transport = sh, res["transport"]
                 return {"ok": True, "transport": res["transport"], "banner": banner}
@@ -2488,121 +2490,106 @@ class _Handler(BaseHTTPRequestHandler):
         candidate is live-probed (port 80 / 4719 / 23).
         """
         cands, seen = [], set()
+        cur_ip = (self.state.device_host or "").strip()
+        cur_src = (getattr(self.state, "device_source", "") or "").strip()
 
-        def add(ip, label, source=""):
+        def add(ip, label, source="", current=False):
+            # Candidates are keyed by (ip, source), NOT ip alone: two units can
+            # share 192.168.1.1 over Wi-Fi and USB-RNDIS, and each must appear
+            # as its own row so the user can pick the right box. The source is
+            # the local interface a probe/request binds to.
             ip = (ip or "").strip()
+            source = (source or "").strip()
             if not ip:
                 return
-            if ip not in seen:
-                seen.add(ip)
-                cands.append({"ip": ip, "label": label, "source": source or ""})
-            else:
-                # Keep an interface binding if a later pass found one for an
-                # IP we already recorded without one (e.g. the current device).
+            key = (ip, source)
+            if key in seen:
                 for c in cands:
-                    if c["ip"] == ip:
-                        if (not c.get("source")) and source:
-                            c["source"] = source
+                    if c["ip"] == ip and c.get("source", "") == source:
+                        if current:
+                            c["current"] = True
                         if (not c.get("label")) and label:
                             c["label"] = label
                         break
+                return
+            seen.add(key)
+            cands.append({"ip": ip, "label": label, "source": source,
+                          "current": bool(current)})
 
-        _links = []
         try:
-            from zlts20 import discover as _d
-            _links = _d.local_links()
-            _src = ""
-            for _l in _links:
-                if (_l.get("gateway") == self.state.device_host
-                        or _d.same_subnet(_l.get("ip", ""), self.state.device_host)):
-                    _src = _l.get("ip", "")
-                    break
+            from zlts20 import discover as disc
+            links = disc.local_links()
         except Exception:  # noqa: BLE001
-            _src = ""
-        add(self.state.device_host, "current", _src)
+            links = []
 
-        # Auto-detect: one probe per local link, bound to its own interface.
-        try:
-            from zlts20 import discover as disc
-            links = _links if _links else disc.local_links()
-            for link in links:
-                gw = (link.get("gateway") or "").strip()
-                src = (link.get("ip") or "").strip()
-                if not gw or gw == src:
-                    continue
-                # Add the gateway as a candidate unconditionally: a unit may be
-                # slow to answer or only expose ports after a reboot, and gating
-                # on a 0.5 s probe made reachable boxes disappear. Up/down is
-                # determined later by the live probe.
-                kind = link.get("kind") or ""
-                label = {"usb": "USB (RNDIS)", "wifi": "WiFi",
-                        "lan": "LAN"}.get(kind, kind or "link")
-                add(gw, label, src)
-        except Exception:  # noqa: BLE001 - detection is best-effort
-            pass
+        # One candidate per local link, each bound to its own interface. Two
+        # links that share a gateway (two boxes on 192.168.1.1) yield two rows.
+        for link in links:
+            gw = (link.get("gateway") or "").strip()
+            src = (link.get("ip") or "").strip()
+            if not gw or gw == src:
+                continue
+            kind = link.get("kind") or ""
+            label = {"usb": "USB (RNDIS)", "wifi": "WiFi",
+                     "lan": "LAN"}.get(kind, kind or "link")
+            is_cur = (gw == cur_ip and (src == cur_src or not cur_src))
+            add(gw, label, src, current=is_cur)
 
+        # The current device, if no local link produced it (manual / remote IP).
+        if cur_ip and not any(
+                c["ip"] == cur_ip and (c.get("source", "") == cur_src or not cur_src)
+                for c in cands):
+            add(cur_ip, "current", cur_src, current=True)
+
+        # Saved manual IPs that no link covers.
         for ip in getattr(self.state, "device_hosts", []) or []:
-            add(ip, "saved")
+            ip = (ip or "").strip()
+            if ip and not any(c["ip"] == ip for c in cands):
+                add(ip, "saved", "")
 
-        # Common CPE IPs are the discovery fallback list (already accepted by
-        # the discovery engine). Surface them as live-probed candidates so a
-        # unit on 192.168.0.1 (USB-RNDIS) or any other standard CPE address
-        # stays selectable even when no local link currently maps to it; the
-        # up/down dot reflects real reachability, nothing is assumed.
-        try:
-            from zlts20 import discover as disc
-            links = _links if _links else disc.local_links()
-            for ip in disc.COMMON_CPE_IPS:
-                src = ""
-                for _l in links:
-                    if (_l.get("gateway") == ip or disc.same_subnet(_l.get("ip", ""), ip)):
-                        src = _l.get("ip", "")
-                        break
-                label = ""
-                for link in links:
-                    if link.get("gateway") == ip:
-                        kind = link.get("kind") or ""
-                        label = {"usb": "USB (RNDIS)", "wifi": "WiFi",
-                                "lan": "LAN"}.get(kind, kind)
-                        break
-                add(ip, label, src)
-        except Exception:  # noqa: BLE001 - best effort
-            pass
-
-        # Live up/down for each candidate, bound to its source when known.
-        # Probed in parallel: sequentially this loop took ~25 s on a host with
-        # several dead candidates (1 s x 3 ports x 8 IPs).
+        # Live up/down for each candidate, bound to its own source so the two
+        # 192.168.1.1 rows report their own box, not whichever the OS routes to.
         from concurrent.futures import ThreadPoolExecutor
 
         def _probe(c):
-            src = c.get("source") or ""
-            # Only probe candidates we own a link to; probing a common CPE IP
-            # with no owning interface hangs on the default route and made the
-            # whole list slow. Unowned candidates show as down (selectable).
-            if not src:
-                return False
+            src = c.get("source") or None
             try:
-                return bool(shmod.probe_port(c["ip"], 80, timeout=0.5)
-                            or shmod.probe_port(c["ip"], 4719, timeout=0.5))
+                return bool(shmod.probe_port(c["ip"], 80, timeout=0.5, source_ip=src)
+                            or shmod.probe_port(c["ip"], 4719, timeout=0.5, source_ip=src))
             except Exception:  # noqa: BLE001
                 return False
 
         with ThreadPoolExecutor(max_workers=8) as ex:
             for c, up in zip(cands, ex.map(_probe, cands)):
                 c["up"] = bool(up)
+        cands.sort(key=lambda c: not c.get("current"))   # current first
         return cands
 
     def _device_host_get(self):
         return {"ok": True, "host": self.state.device_host,
+                "source": getattr(self.state, "device_source", ""),
                 "candidates": self._device_candidates()}
 
     def _device_host_set(self, b):
         host = (b.get("host", "") or "").strip()
         if not re.match(r"^\d{1,3}(\.\d{1,3}){3}$", host):
             return {"ok": False, "error": "enter a valid IPv4 address"}
+        source = (b.get("source", "") or "").strip()
+        if source and not re.match(r"^\d{1,3}(\.\d{1,3}){3}$", source):
+            source = ""
+        # If the caller gave no source, derive it from the local links, so two
+        # units sharing 192.168.1.1 over Wi-Fi and USB still bind correctly.
+        if not source:
+            try:
+                from zlts20 import discover as disc
+                source = disc.source_for(host) or ""
+            except Exception:  # noqa: BLE001
+                source = ""
+        src = source or None
         with self.state.lock:
             self._shell_close_locked()        # drop any shell bound to the old host
             self.state.device_host = host
+            self.state.device_source = source
             self.state._authed, self.state._auth_at = None, 0.0
             self.state._auth_err = ""
             hosts = getattr(self.state, "device_hosts", None)
@@ -2610,8 +2597,9 @@ class _Handler(BaseHTTPRequestHandler):
                 hosts = self.state.device_hosts = []
             if host not in hosts:
                 hosts.append(host)
-        return {"ok": True, "host": host, "up": bool(
-            shmod.probe_port(host, 80, timeout=0.6) or shmod.probe_port(host, 4719, timeout=0.6))}
+        return {"ok": True, "host": host, "source": source, "up": bool(
+            shmod.probe_port(host, 80, timeout=0.6, source_ip=src)
+            or shmod.probe_port(host, 4719, timeout=0.6, source_ip=src))}
 
     def _ensure_device_shell(self):
         """The one shell for this device: opened on demand, then reused.
@@ -2638,13 +2626,14 @@ class _Handler(BaseHTTPRequestHandler):
                 st.shell = None
 
             host = st.device_host
+            src = st.device_source or None
             pw = st.password if st.password is not None else "admin"
             err = []
-            port = shmod.first_open(host, shmod.TELNET_PORTS)
+            port = shmod.first_open(host, shmod.TELNET_PORTS, source_ip=src)
             if port:
                 try:
                     sh = shmod.open_shell(host, "telnet", username="admin",
-                                          password=pw)
+                                          password=pw, source_ip=src)
                     sh.exec("", settle=0.3)
                     if "0" in sh.exec("id -u", settle=0.6):
                         st.shell, st.shell_transport = sh, "telnet"
@@ -2655,7 +2644,8 @@ class _Handler(BaseHTTPRequestHandler):
                     err.append("telnet %d: %s" % (port, e))
             try:
                 from zlts20 import discover as disc
-                sh, transport, login = disc.open_shell(host, timeout=6.0)
+                sh, transport, login = disc.open_shell(host, timeout=6.0,
+                                                       source_ip=src)
                 st.shell, st.shell_transport = sh, transport
                 return _SharedShell(sh, st.shell_lock)
             except Exception as e:  # noqa: BLE001

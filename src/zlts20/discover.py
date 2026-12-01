@@ -129,15 +129,25 @@ def same_subnet(a: str, b: str) -> bool:
     return bool(a and b) and a.split(".")[:3] == b.split(".")[:3]
 
 
-def link_kind(name: str) -> str:
-    """'usb' | 'wifi' | 'lan' | '' from an adapter name (best effort)."""
-    if _RNDIS_NAME_RE.search(name or ""):
+def _kind_of(text: str) -> str:
+    if _RNDIS_NAME_RE.search(text or ""):
         return "usb"
-    if _WIFI_NAME_RE.search(name or ""):
+    if _WIFI_NAME_RE.search(text or ""):
         return "wifi"
-    if _LAN_NAME_RE.search(name or ""):
+    if _LAN_NAME_RE.search(text or ""):
         return "lan"
     return ""
+
+
+def link_kind(name: str, desc: str = "") -> str:
+    """'usb' | 'wifi' | 'lan' | '' for an adapter (best effort).
+
+    The hardware description is the real identity and is matched first: Windows
+    names a USB-RNDIS adapter plainly ("Ethernet", "Ethernet 2"), so its *name*
+    reads as LAN, while its description ("Remote NDIS based Internet Sharing
+    Device") is what marks it USB. The connection name is the fallback.
+    """
+    return _kind_of(desc) or _kind_of(name)
 
 
 def _parse_netsh_addresses(text: str) -> List[Tuple[str, str]]:
@@ -158,21 +168,61 @@ def _parse_netsh_addresses(text: str) -> List[Tuple[str, str]]:
     return out
 
 
+def _parse_ipconfig_all(text: str) -> List[Tuple[str, str, str]]:
+    """(adapter name, hardware description, IPv4) from `ipconfig /all`.
+
+    netsh names a USB-RNDIS adapter plainly ("Ethernet"), hiding that it is USB;
+    ipconfig /all also carries the Description line ("Remote NDIS based Internet
+    Sharing Device"), which is what identifies the link kind. Pure for testing.
+    """
+    out: List[Tuple[str, str, str]] = []
+    name = desc = ip = ""
+
+    def flush() -> None:
+        if name and ip:
+            out.append((name, desc, ip))
+
+    for line in text.splitlines():
+        # Adapter header: starts at column 0, "<type> adapter <name>:".
+        if line and not line[0].isspace() and " adapter " in line and line.rstrip().endswith(":"):
+            flush()
+            name = line.rstrip()[:-1].split(" adapter ", 1)[1].strip()
+            desc = ip = ""
+            continue
+        m = re.search(r"Description[ .]*:\s*(.+?)\s*$", line)
+        if m:
+            desc = m.group(1)
+            continue
+        m = re.search(r"IPv4 Address[ .]*:\s*(\d{1,3}(?:\.\d{1,3}){3})", line)
+        if m:
+            ip = m.group(1)
+    flush()
+    return out
+
+
 def local_links() -> List[Dict[str, str]]:
     """Every local interface that could reach a unit: {ip, gateway, name, kind}.
 
-    Windows (the app's target) lists adapters by name via netsh, so the kind is
-    known; elsewhere `ip -o -4 addr` gives the name, and a plain address list is
-    the last resort. All three kinds are returned - there is no preferred link.
+    Windows (the app's target) is read from `ipconfig /all`, which carries each
+    adapter's hardware description - the only thing that distinguishes a
+    USB-RNDIS link (named "Ethernet") from a real LAN; netsh is the fallback.
+    Elsewhere `ip -o -4 addr` gives the name. There is no preferred link.
     """
-    pairs: List[Tuple[str, str]] = []
+    triples: List[Tuple[str, str, str]] = []   # (name, desc, ip)
     if os.name == "nt":
         try:
-            txt = subprocess.run(["netsh", "interface", "ip", "show", "addresses"],
+            txt = subprocess.run(["ipconfig", "/all"],
                                  capture_output=True, text=True, timeout=5).stdout
-            pairs = _parse_netsh_addresses(txt)
+            triples = _parse_ipconfig_all(txt)
         except Exception:  # noqa: BLE001
-            pairs = []
+            triples = []
+        if not triples:                        # fallback: names only, no desc
+            try:
+                txt = subprocess.run(["netsh", "interface", "ip", "show", "addresses"],
+                                     capture_output=True, text=True, timeout=5).stdout
+                triples = [(n, "", i) for n, i in _parse_netsh_addresses(txt)]
+            except Exception:  # noqa: BLE001
+                triples = []
     else:
         try:
             txt = subprocess.run(["ip", "-o", "-4", "addr", "show"],
@@ -182,16 +232,16 @@ def local_links() -> List[Dict[str, str]]:
         for line in txt.splitlines():
             p = line.split()
             if len(p) >= 4 and p[2] == "inet":
-                pairs.append((p[1], p[3].split("/")[0]))
+                triples.append((p[1], "", p[3].split("/")[0]))
 
     out: List[Dict[str, str]] = []
     seen = set()
-    for name, ip in pairs:
+    for name, desc, ip in triples:
         if not ip or ip in seen or ip.startswith(("127.", "169.254.")):
             continue
         seen.add(ip)
         out.append({"ip": ip, "gateway": subnet_gateway(ip), "name": name,
-                    "kind": link_kind(name)})
+                    "kind": link_kind(name, desc)})
     for ip in _local_ipv4s():                 # anything the listing missed
         if ip in seen or ip.startswith("127."):
             continue

@@ -113,6 +113,33 @@ def offline() -> None:
     assert disc.link_kind("Wi-Fi") == "wifi"
     assert disc.link_kind("Ethernet") == "lan"
     assert disc.link_kind("Remote NDIS based Internet Sharing Device") == "usb"
+    # The real Windows case: a USB-RNDIS adapter is *named* plainly ("Ethernet")
+    # and only its hardware description marks it USB. Description wins over name.
+    assert disc.link_kind("Ethernet",
+                          "Remote NDIS based Internet Sharing Device") == "usb"
+    assert disc.link_kind("Ethernet 2", "ZTE Mobile Broadband Network") == "usb"
+    assert disc.link_kind("Wi-Fi", "Intel(R) Dual Band Wireless-AC 8265") == "wifi"
+    assert disc.link_kind("Ethernet", "Realtek PCIe GbE Family Controller") == "lan"
+
+    # ipconfig /all is parsed for (name, description, ipv4): the RNDIS box shows
+    # up as USB even though netsh would have labelled the same adapter LAN.
+    ipc = (
+        "Wireless LAN adapter Wi-Fi:\n"
+        "   Description . . . . . . . . . . . : Intel(R) Dual Band Wireless-AC 8265\n"
+        "   IPv4 Address. . . . . . . . . . . : 192.168.1.24(Preferred)\n"
+        "   Default Gateway . . . . . . . . . : 192.168.1.1\n"
+        "Ethernet adapter Ethernet:\n"
+        "   Description . . . . . . . . . . . : Remote NDIS based Internet Sharing Device\n"
+        "   IPv4 Address. . . . . . . . . . . : 192.168.0.2(Preferred)\n"
+        "Ethernet adapter Local Area Connection* 1:\n"
+        "   Description . . . . . . . . . . . : Microsoft Wi-Fi Direct Virtual Adapter\n"
+    )
+    trips = disc._parse_ipconfig_all(ipc)
+    assert ("Wi-Fi", "Intel(R) Dual Band Wireless-AC 8265", "192.168.1.24") in trips, trips
+    assert len(trips) == 2, trips          # the adapter with no IPv4 is dropped
+    kinds = {name: disc.link_kind(name, desc) for name, desc, _ in trips}
+    assert kinds["Ethernet"] == "usb", kinds
+    assert kinds["Wi-Fi"] == "wifi", kinds
 
     netsh = (
         'Configuration for interface "Wi-Fi"\n'
@@ -132,6 +159,20 @@ def offline() -> None:
     assert all(not h.startswith("127.") for h, _ in targets), targets
     # A link filter narrows; it never falls back to unbound common IPs.
     assert all(s for _, s in disc.link_targets("usb")), disc.link_targets("usb")
+
+    # A client can bind its egress interface, so a second unit sharing
+    # 192.168.1.1 over USB-RNDIS is reached on its own link, not the Wi-Fi one.
+    bound = ZltClient("192.168.1.1", source_ip="192.168.1.178")
+    assert bound.source_ip == "192.168.1.178", bound.source_ip
+    assert bound.session.get_adapter("http://192.168.1.1") is not None
+    plain = ZltClient("192.168.1.1")
+    assert plain.source_ip is None, plain.source_ip
+    # probe_port / open_shell accept the same binding (kwarg must exist).
+    from zlts20 import shell as _sh
+    import inspect
+    assert "source_ip" in inspect.signature(_sh.probe_port).parameters
+    assert "source_ip" in inspect.signature(_sh.open_shell).parameters
+    assert "source_ip" in inspect.signature(_sh.first_open).parameters
 
     print("links: PASS (wifi/lan/usb discovery, source binding, filters)")
     # -- unlock view is per device: only the keys this unit has -----------

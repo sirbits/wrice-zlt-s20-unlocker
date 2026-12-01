@@ -83,17 +83,23 @@ def set_secure(
     )
 
 
-def first_open(host: str, ports, timeout: float = 2.0) -> Optional[int]:
+def first_open(host: str, ports, timeout: float = 2.0,
+               source_ip: Optional[str] = None) -> Optional[int]:
     """Return the first reachable port from `ports`, or None."""
     for p in ports:
-        if probe_port(host, p, timeout=timeout):
+        if probe_port(host, p, timeout=timeout, source_ip=source_ip):
             return p
     return None
 
 
-def probe_port(host: str, port: int, timeout: float = 2.0) -> bool:
+def probe_port(host: str, port: int, timeout: float = 2.0,
+               source_ip: Optional[str] = None) -> bool:
+    # source_ip pins the egress interface, so a second unit that shares
+    # 192.168.1.1 over USB-RNDIS is probed on its own link, not the Wi-Fi one.
+    src = (source_ip, 0) if source_ip else None
     try:
-        s = socket.create_connection((host, port), timeout=timeout)
+        s = socket.create_connection((host, port), timeout=timeout,
+                                     source_address=src)
         s.close()
         return True
     except OSError:
@@ -403,21 +409,24 @@ class TelnetShell:
 
 
 def open_shell(host: str, transport: str = "telnet", *, password: str = "",
-               username: str = "root"):
+               username: str = "root", source_ip: Optional[str] = None):
     """Factory: return a connected shell object for telnet or ssh.
 
     SSH needs paramiko (optional). Telnet needs nothing. Raises on failure.
+    `source_ip` pins the egress interface so a second unit sharing 192.168.1.1
+    over another link is reached on its own interface.
     """
     if transport == "adb":
         from . import adb  # local, dependency-free
-        port = first_open(host, ADB_PORTS) or ADB_PORT
+        port = first_open(host, ADB_PORTS, source_ip=source_ip) or ADB_PORT
         return adb.AdbShell(host, port=port)
     if transport == "ssh":
         # connect_ssh re-enables the old dropbear's legacy algorithms; the plain
         # paramiko.SSHClient path failed live on 8357 with "no acceptable kex".
-        return connect_ssh(host, username=username, password=password)
-    port = first_open(host, TELNET_PORTS) or TELNET_PORT
-    t = TelnetShell(host, port=port)
+        return connect_ssh(host, username=username, password=password,
+                           source_ip=source_ip)
+    port = first_open(host, TELNET_PORTS, source_ip=source_ip) or TELNET_PORT
+    t = TelnetShell(host, port=port, source_ip=source_ip)
     t.connect(username=username, password=password)
     return t
 
