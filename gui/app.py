@@ -50,7 +50,9 @@ CLAY = "#fdfaf7"
 # the tint is strong enough to read as a frosted frame and keep icons and
 # text behind it from cluttering the window; with blur doing that job the
 # tint can be lighter. The page adds a faint sheen on top (index.html, body).
-GLASS_TINT = {"light": (246, 248, 251, 0.60, 0.40),
+# Light is a cool silver, not white: a white haze over the desktop looks
+# milky and the white pane and buttons vanish into it.
+GLASS_TINT = {"light": (226, 231, 239, 0.54, 0.36),
               "dark": (21, 25, 31, 0.64, 0.46)}
 # Shared between the page's theme switch (Api.set_theme, an API thread) and
 # the window setup (_round_corners): the current theme, and a callable that
