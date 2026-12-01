@@ -51,6 +51,11 @@ CLAY = "#fdfaf7"
 # dark. The page adds a very faint sheen on top (index.html, body).
 GLASS_TINT = {"light": (226, 231, 239, 0.10, 0.10),
               "dark": (21, 25, 31, 0.10, 0.10)}
+# The 1px outline Windows draws around the window, per theme, as (red, green,
+# blue). Taken from the dark end of the page's tile hairline, so the frame
+# and the tiles inside it read as one family: a cool steel in light mode, a
+# lifted slate in dark.
+WINDOW_BORDER = {"light": (154, 166, 182), "dark": (84, 94, 110)}
 # Shared between the page's theme switch (Api.set_theme, an API thread) and
 # the window setup (_round_corners): the current theme, and a callable that
 # re-applies the glass once the window exists.
@@ -352,6 +357,7 @@ def _round_corners(window) -> None:
 
     user32 = ctypes.windll.user32
     pref = ctypes.c_int(DWMWCP_ROUND)
+    DWMWA_BORDER_COLOR = 34  # Windows 11; ignored on older builds
 
     # Undocumented (WCA_ACCENT_POLICY = 19) but present on Windows 10/11; a
     # failure here just leaves an opaque window.
@@ -429,6 +435,11 @@ def _round_corners(window) -> None:
                 dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
                 dwm.DwmSetWindowAttribute(
                     hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(pref), 4)
+                # COLORREF is 0x00BBGGRR.
+                br, bg, bb = WINDOW_BORDER[_glass["theme"]]
+                edge = ctypes.c_uint((bb << 16) | (bg << 8) | br)
+                dwm.DwmSetWindowAttribute(
+                    hwnd, DWMWA_BORDER_COLOR, ctypes.byref(edge), 4)
             except Exception:  # noqa: BLE001
                 pass
         try:
