@@ -359,9 +359,30 @@ def _round_corners(window) -> None:
                     ("cTopHeight", ctypes.c_int), ("cBottomHeight", ctypes.c_int)]
 
     ACCENT_ENABLE_TRANSPARENTGRADIENT = 2
-    # GradientColor is AABBGGRR: white at GLASS_ALPHA.
+    ACCENT_ENABLE_BLURBEHIND = 3
+
+    def blur_allowed() -> bool:
+        """True when Windows' "Transparency effects" setting is on.
+
+        With it off DWM refuses to blur and paints the tint as a solid
+        colour instead, so the window would go opaque white. Asking for the
+        plain tint in that case keeps the gutters see-through.
+        """
+        try:
+            import winreg
+            with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+                return int(winreg.QueryValueEx(k, "EnableTransparency")[0]) == 1
+        except Exception:  # noqa: BLE001
+            return False
+
+    # GradientColor is AABBGGRR: white at GLASS_ALPHA. Blur-behind rather
+    # than acrylic: acrylic makes dragging lag on Windows 11.
     tint = (int(round(GLASS_ALPHA * 255)) << 24) | 0xFFFFFF
-    accent = ACCENT_POLICY(ACCENT_ENABLE_TRANSPARENTGRADIENT, 2, tint, 0)
+    blur = blur_allowed()
+    state = ACCENT_ENABLE_BLURBEHIND if blur else ACCENT_ENABLE_TRANSPARENTGRADIENT
+    accent = ACCENT_POLICY(state, 2, tint, 0)
     comp = COMPOSITION_ATTR(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p),
                             ctypes.sizeof(accent))
     margins = MARGINS(-1, -1, -1, -1)
@@ -442,7 +463,7 @@ def _round_corners(window) -> None:
             for _ in range(6):
                 time.sleep(0.2)
                 apply(hwnd)
-            _log("window glass set (hwnd %s)" % hwnd)
+            _log("window glass set (hwnd %s, %s)" % (hwnd, "blur" if blur else "tint"))
             return
         time.sleep(0.15)
     _log("window glass NOT set (hwnd %s)" % hwnd)
