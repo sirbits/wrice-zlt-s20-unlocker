@@ -186,6 +186,26 @@ class Api:
                 ),
             }
 
+    def reset_lockout(self) -> dict:
+        """Clear the router's web-login lockout from the login box.
+
+        Uses the root shell (the counter is nv `psw_fail_num_str`; there is no
+        goform), then clears the local latch so a login can be tried again.
+        """
+        from zlts20 import onbox, shell as shmod
+        try:
+            sh = shmod.open_shell(HOST, "telnet", username="admin", password="admin")
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+        try:
+            res = onbox.clear_login_lockout(sh, device_host=HOST)
+            if res.get("ok"):
+                self._locked = False
+                self._tried_default = False
+            return res
+        finally:
+            sh.close()
+
     def snapshot(self, full: bool = False) -> dict:
         """Device snapshot for the UI. Logs in opportunistically, lockout-safe.
 

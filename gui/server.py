@@ -112,6 +112,10 @@ class _State:
         self.shell = None                  # the one device shell, shared
         self.shell_transport = ""
         self.shell_lock = threading.RLock()   # serialise exec across views
+        self._authed = None                # logged-in client, reused
+        self._auth_at = 0.0                # when the last attempt failed
+        self._auth_err = ""
+        self.login_lock = threading.RLock()
         self.acs = acsmod.Acs()
 
     def client(self) -> ZltClient:
@@ -124,14 +128,36 @@ class _State:
         return c
 
     def logged_client(self) -> ZltClient:
-        """A client guaranteed logged in (raises on bad password)."""
+        """A client guaranteed logged in, cached and never retried blindly.
+
+        Every view called this, and each call was a fresh LOGIN: one stale
+        password burned all five attempts within seconds and locked the account
+        out. The working session is now kept and reused, and a recent failure is
+        not retried for 20 s (until the password changes), so a wrong password
+        costs one attempt instead of one per click.
+        """
         from zlts20 import devices
-        c = ZltClient(self.device_host, timeout=6.0)
-        wc = devices.read_web_config(c)
-        enc = True if wc.password_encode in (None, True) else wc.password_encode
-        pw = self.password if self.password is not None else "admin"
-        c.login(pw, encode=enc)
-        return c
+        with self.login_lock:
+            if self._authed is not None:
+                return self._authed
+            if self._auth_err:
+                # Latched, not timed: a deterministic failure must never be
+                # retried by a background view. POST /api/login (a real user
+                # action), a device switch or a lockout reset clears it.
+                raise RuntimeError(
+                    "login failed (%s); enter the password or reset the lockout"
+                    % self._auth_err)
+            c = ZltClient(self.device_host, timeout=6.0)
+            wc = devices.read_web_config(c)
+            enc = True if wc.password_encode in (None, True) else wc.password_encode
+            pw = self.password if self.password is not None else "admin"
+            try:
+                c.login(pw, encode=enc)
+            except Exception as e:  # noqa: BLE001
+                self._authed, self._auth_at, self._auth_err = None, time.time(), str(e)
+                raise
+            self._authed, self._auth_at, self._auth_err = c, 0.0, ""
+            return c
 
 
 def _page(title: str, body: str, dev: str = "") -> bytes:
@@ -1591,7 +1617,17 @@ class _Handler(BaseHTTPRequestHandler):
         b = self._body()
         if p == "/api/login":
             self.state.password = b.get("password", "") or ""
-            self._json({"ok": True})
+            # a new password means a new (single) attempt is allowed
+            self.state._authed, self.state._auth_at = None, 0.0
+            self.state._auth_err = ""
+            lock = {}
+            try:
+                lock = self.state.client().lockout_state()
+            except Exception:  # noqa: BLE001
+                pass
+            self._json({"ok": True, "lockout": lock})
+        elif p == "/api/login/reset":
+            self._json(self._login_reset())
         elif p == "/api/dev/status":
             self._json(self._dev_status())
         elif p == "/api/dev/apn":
@@ -2260,6 +2296,22 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": str(e)}
 
+    def _login_reset(self):
+        """Clear the firmware's web-login lockout counter.
+
+        The counter is nv `psw_fail_num_str` and there is no goform for it, so
+        the root shell is the reset path; verified live (5 -> 0, no reboot).
+        """
+        from zlts20 import onbox
+        st = self.state
+        try:
+            sh = self._open_root_telnet()
+            res = onbox.clear_login_lockout(sh, device_host=st.device_host)
+            st._authed, st._auth_at, st._auth_err = None, 0.0, ""
+            return {"ok": bool(res.get("ok")), **res}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
     def _device_discover(self, b=None):
         """Find the unit on any local subnet, profile it, and retarget the app.
 
@@ -2377,6 +2429,8 @@ class _Handler(BaseHTTPRequestHandler):
         with self.state.lock:
             self._shell_close_locked()        # drop any shell bound to the old host
             self.state.device_host = host
+            self.state._authed, self.state._auth_at = None, 0.0
+            self.state._auth_err = ""
             hosts = getattr(self.state, "device_hosts", None)
             if hosts is None:
                 hosts = self.state.device_hosts = []

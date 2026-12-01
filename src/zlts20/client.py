@@ -21,6 +21,26 @@ class LoginError(ApiError):
     """Authentication failed (wrong password, or bad token/random_login)."""
 
 
+def parse_lockout(data: Dict[str, Any], max_fail: int = 5) -> Dict:
+    """Interpret the firmware's web-login counter.
+
+    The device keeps failed logins in nv (``psw_fail_num_str``) and, once it
+    reaches ``MAX_LOGIN_COUNT``, refuses logins for ``login_lock_time`` seconds
+    (300 on this build). Pure so it is testable without a device.
+    """
+    def num(v: Any) -> int:
+        try:
+            return int(str(v).strip())
+        except (TypeError, ValueError):
+            return 0
+
+    data = data if isinstance(data, dict) else {}
+    fails = num(data.get("psw_fail_num_str"))
+    left = num(data.get("login_lock_time"))
+    return {"fails": fails, "max_fail": max_fail, "lock_seconds": left,
+            "locked": fails >= max_fail and left > 0}
+
+
 class LockoutError(LoginError):
     """Login is locked out (too many failed attempts; MAX_LOGIN_COUNT=5)."""
 
@@ -283,6 +303,19 @@ class ZltClient:
             except LoginError:
                 continue
         return False
+
+    def lockout_state(self, max_fail: int = 5) -> Dict:
+        """Web-login lockout state, read anonymously.
+
+        These two cmds are readable without logging in and reading them cannot
+        count as an attempt, so the app can show (and avoid) a lockout without
+        spending one of the five tries.
+        """
+        try:
+            d = self.get("psw_fail_num_str", "login_lock_time", multi=True)
+        except Exception:  # noqa: BLE001
+            d = {}
+        return parse_lockout(d if isinstance(d, dict) else {}, max_fail)
 
     def change_password(self, old: str, new: str, username: str = "admin") -> None:
         """Change the UI password (goformId=CHANGE_PASSWORD)."""

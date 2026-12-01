@@ -198,6 +198,20 @@ Status: [x]=done+in repo, [~]=partial, [ ]=pending.
   other view: they borrow a _SharedShell whose close() is a no-op, so no view
   opens its own telnet any more and the unit is not re-logged-in per click.
 
+- [x] LOGIN LOCKOUT read + reset (verified live on box1, 5 -> 0). There is no
+  goform for it among the firmware's 144: the counter is nv `psw_fail_num_str`
+  and the firmware refuses logins for `login_lock_time` (300 s) once it reaches
+  MAX_LOGIN_COUNT. So the reset is over the root shell: nv set ...=0 + nv save,
+  and the web API reports 0 immediately, no reboot and no web-server restart.
+  New: client.lockout_state() reads psw_fail_num_str/login_lock_time
+  anonymously (reading cannot spend an attempt); onbox.clear_login_lockout();
+  CLI `zlts20 lockout [--reset]`; app login box "Reset lockout" button; GUI
+  /api/login/reset. ROOT CAUSE of the lockout: every view called logged_client()
+  and each call was a fresh LOGIN, so one stale password burned all five in
+  seconds. logged_client now caches the working session and will not retry a
+  failure for 20 s (or until the password changes), so a wrong password costs
+  one attempt, not one per click.
+
 - Process: spec-driven, token-lean; every new request recorded here before coding.
 
 ## Rules

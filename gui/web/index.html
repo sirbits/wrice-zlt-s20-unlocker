@@ -144,6 +144,10 @@
         <button class="go" id="go" onclick="doLogin()">Sign in</button>
       </div>
       <div class="err" id="err"></div>
+      <div class="f" style="margin-top:6px">
+        <button class="go" id="reset" onclick="doResetLock()"
+                style="background:transparent;color:var(--muted);border:1px solid var(--line)">Reset lockout</button>
+      </div>
     </div>
   </section>
 
@@ -206,6 +210,18 @@
         box.classList.add("show");
       }
     }catch(e){ /* keep placeholder */ }
+  }
+  async function doResetLock(){
+    var a = window.pywebview && window.pywebview.api;
+    var err = document.getElementById("err"), b = document.getElementById("reset");
+    if (!a || !a.reset_lockout) return;
+    b.disabled = true; err.textContent = "clearing the lockout...";
+    try{
+      var r = await a.reset_lockout();
+      err.textContent = (r && r.ok) ? "lockout cleared - try the password again"
+        : ((r && r.error) || "reset failed (is telnet reachable?)");
+    }catch(e){ err.textContent = "reset error"; }
+    b.disabled = false;
   }
   async function doLogin(){
     var a = window.pywebview && window.pywebview.api;

@@ -171,6 +171,42 @@ def enable_telnet(sh, port: int = 4719) -> Dict:
 
 # -- file pull (bundled-busybox httpd) -------------------------------------
 
+def clear_login_lockout(sh, *, device_host: str = "", save: bool = True) -> Dict:
+    """Zero the web-login lockout counter so logins work before the timer ends.
+
+    There is no goform for this (the firmware only counts ``login_lock_time``
+    down), but the counter is a plain nv key, so a root shell is the reset path.
+    Verified live on box1: ``psw_fail_num_str`` 5 -> 0 and the web API reported
+    0 immediately afterwards, with no reboot and no restart of the web server.
+    """
+    import re as _re
+
+    def num(v) -> int:
+        m = _re.findall(r"\d+", (v or "").replace("\r", ""))
+        return int(m[-1]) if m else -1
+
+    before = num(nv_get(sh, "psw_fail_num_str"))
+    nv_set(sh, "psw_fail_num_str", "0")
+    steps = ["psw_fail_num_str=0"]
+    saved = ""
+    if save:
+        saved = nv_save(sh)
+        steps.append("nv save")
+    after = num(nv_get(sh, "psw_fail_num_str"))
+    res: Dict = {"ok": after == 0, "before": before, "after": after,
+                 "saved": (("error" not in saved.lower()) if save else False),
+                 "steps": steps}
+    if device_host:
+        try:
+            from .client import ZltClient
+            st = ZltClient(device_host, timeout=6.0).lockout_state()
+            res["http"] = st
+            res["ok"] = bool(res["ok"] and not st.get("locked"))
+        except Exception as e:  # noqa: BLE001
+            res["http"] = {"error": str(e)}
+    return res
+
+
 def pull_file(sh, our_ip_unused: str, remote_path: str, local_path: str, *,
               busybox: str = BUNDLED_BUSYBOX, port: int = 8081,
               device_host: str = "192.168.1.1", timeout: float = 20.0) -> Dict:

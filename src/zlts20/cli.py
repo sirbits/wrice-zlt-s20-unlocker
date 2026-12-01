@@ -187,6 +187,37 @@ def cmd_discover(args) -> int:
     return 0
 
 
+def cmd_lockout(args) -> int:
+    """Read (or reset) the web-login lockout counter.
+
+    The counter is nv `psw_fail_num_str`; at MAX_LOGIN_COUNT the firmware
+    refuses logins for `login_lock_time` seconds. There is no goform, so the
+    reset runs over the root shell (`nv set ...=0`), which is the only way to
+    clear it before the timer runs out. No login attempt is made by reading it.
+    """
+    c = _client(args)
+    out = {"lockout": c.lockout_state(getattr(args, "max_fail", 5))}
+    if getattr(args, "reset", False):
+        from . import shell as sh_mod
+        from . import onbox
+        sh = None
+        try:
+            sh = sh_mod.open_shell(args.host, transport=args.transport,
+                                   username="admin",
+                                   password=args.shell_pass or "admin")
+            out["reset"] = onbox.clear_login_lockout(
+                sh, device_host=args.host, save=not args.no_save)
+        finally:
+            if sh:
+                sh.close()
+        try:
+            out["lockout"] = c.lockout_state(getattr(args, "max_fail", 5))
+        except Exception:  # noqa: BLE001
+            pass
+    print(json.dumps(out, indent=2))
+    return 0
+
+
 def cmd_config(args) -> int:
     """Offline config.bin tools (decode / encode / point-acs). No device I/O.
 
@@ -303,6 +334,18 @@ def build_parser() -> argparse.ArgumentParser:
     di.add_argument("--enter", action="store_true", help="get a root shell by any means (may reboot once)")
     di.add_argument("--unlock", action="store_true", help="enter, then clear discovered lock flags")
     di.set_defaults(func=cmd_discover)
+
+    lk = sub.add_parser("lockout", help="web-login lockout: show, or reset it")
+    lk.add_argument("--reset", action="store_true",
+                    help="zero the counter over the root shell")
+    lk.add_argument("--no-save", action="store_true",
+                    help="RAM only (reverts on reboot)")
+    lk.add_argument("--transport", default="telnet", choices=["telnet", "ssh", "adb"])
+    lk.add_argument("--shell-pass", default="",
+                    help="telnet/ssh password for the root shell (default: admin)")
+    lk.add_argument("--max-fail", type=int, default=5,
+                    help="MAX_LOGIN_COUNT reported by this unit (default 5)")
+    lk.set_defaults(func=cmd_lockout)
 
     return p
 

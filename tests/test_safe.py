@@ -209,6 +209,54 @@ def offline() -> None:
     assert raw.closed == 0, "shared close() closed the device session"
     assert raw.calls == ["echo 1"], raw.calls
     print("shell reuse: PASS (one session survives view close)")
+    # -- lockout: read it without spending an attempt, reset it over nv --
+    import re
+    from zlts20.client import parse_lockout
+    from zlts20 import onbox
+
+    assert parse_lockout({"psw_fail_num_str": "5", "login_lock_time": "271"})["locked"]
+    assert not parse_lockout({"psw_fail_num_str": "0",
+                              "login_lock_time": "260"})["locked"]
+    # the timer having run out means unlocked even with the count still at max
+    assert not parse_lockout({"psw_fail_num_str": "5",
+                              "login_lock_time": "0"})["locked"]
+
+    class CapShell:
+        """Shell stub for onbox._cap (echo <marker>; cmd; echo __ZE__)."""
+
+        def __init__(self, store):
+            self.store = dict(store)
+            self.cmds = []
+
+        def exec(self, cmd, settle=0.6):
+            self.cmds.append(cmd)
+            m = re.match(r"echo (\S+); (.*?); echo __ZE__$", cmd, re.S)
+            if not m:
+                return ""
+            beg, inner = m.group(1), m.group(2)
+            out = ""
+            # onbox calls the tool as /bin/nv on these units
+            m2 = re.match(r"(?:\S*/)?nv (get|set|save)\b\s*(.*)$", inner)
+            if m2:
+                op, arg = m2.group(1), m2.group(2).strip()
+                if op == "get":
+                    out = self.store.get(arg, "")
+                elif op == "set":
+                    name, _, val = arg.partition("=")
+                    self.store[name.strip()] = val.strip()
+                else:
+                    out = "ok"
+            return "%s%s__ZE__" % (beg, out)
+
+        def close(self):
+            pass
+
+    fake = CapShell({"psw_fail_num_str": "5"})
+    r = onbox.clear_login_lockout(fake, device_host="", save=True)
+    assert r["ok"] and r["before"] == 5 and r["after"] == 0, r
+    assert fake.store["psw_fail_num_str"] == "0", fake.store
+    print("lockout: PASS (anonymous read, nv reset 5 -> 0)")
+
 
 
 
