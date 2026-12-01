@@ -30,6 +30,10 @@
        colour runs from a light catch at the top-left to a soft shade at the
        bottom-right, like the edge of a glass tile. Still a single border. */
     --hairline:linear-gradient(145deg,#ffffff 0%,#dfe5ec 38%,#b9c3d0 100%);
+    /* Lift: a tight contact shadow plus a short soft one below, so the pane
+       and the buttons sit just above the glass. Kept short on purpose: the
+       gutter is only 6px, and a long shadow would fog it. */
+    --lift:0 1px 1px rgba(20,30,48,.14),0 3px 7px -1px rgba(20,30,48,.22);
     /* Surfaces are SOLID. Only the gutters are glass: with no blur behind
        the window, a translucent pane lets the wallpaper streak through the
        text and the buttons, which reads as a smudge, not as glass. */
@@ -51,6 +55,7 @@
     --rim:rgba(255,255,255,.22); --edge:rgba(0,0,0,.50);
     --pane-border:#3d4551;
     --hairline:linear-gradient(145deg,#6b7686 0%,#3b434f 38%,#252b34 100%);
+    --lift:0 1px 1px rgba(0,0,0,.40),0 3px 8px -1px rgba(0,0,0,.55);
     --surface:#1a1e25; --surface-btn:var(--surface); --btn-ink:#dde3ec;
     --surface-btn-hover:#2a303a;
     --glint:rgba(255,255,255,.30);
@@ -94,6 +99,7 @@
     border:1px solid transparent; border-radius:var(--rad-in);
     background:linear-gradient(var(--surface),var(--surface)) padding-box,
                var(--hairline) border-box;
+    box-shadow:var(--lift);
     display:flex; flex-direction:column; overflow:hidden;
   }
   .hdr{
@@ -145,6 +151,7 @@
     border:1px solid transparent;
     background:linear-gradient(var(--surface-btn),var(--surface-btn)) padding-box,
                var(--hairline) border-box;
+    box-shadow:var(--lift);
     color:var(--btn-ink);
     display:grid; place-items:center;
     transition:background .14s,color .14s,border-color .14s,
