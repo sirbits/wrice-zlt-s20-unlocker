@@ -26,6 +26,10 @@
     --chip-2:rgba(255,255,255,.68);
     --rim:rgba(255,255,255,.98);
     --edge:rgba(52,68,94,.22); --pane-border:#d5dbe3;
+    /* The hairline around the pane and each button: one 1px border whose
+       colour runs from a light catch at the top-left to a soft shade at the
+       bottom-right, like the edge of a glass tile. Still a single border. */
+    --hairline:linear-gradient(145deg,#ffffff 0%,#dfe5ec 38%,#b9c3d0 100%);
     /* Surfaces are SOLID. Only the gutters are glass: with no blur behind
        the window, a translucent pane lets the wallpaper streak through the
        text and the buttons, which reads as a smudge, not as glass. */
@@ -46,6 +50,7 @@
     --chip:rgba(255,255,255,.13); --chip-2:rgba(255,255,255,.06);
     --rim:rgba(255,255,255,.22); --edge:rgba(0,0,0,.50);
     --pane-border:#3d4551;
+    --hairline:linear-gradient(145deg,#6b7686 0%,#3b434f 38%,#252b34 100%);
     --surface:#1a1e25; --surface-btn:var(--surface); --btn-ink:#dde3ec;
     --surface-btn-hover:#2a303a;
     --glint:rgba(255,255,255,.30);
@@ -86,8 +91,9 @@
   /* ---- left: main display column ---- */
   .main{
     position:relative; z-index:1; isolation:isolate;
-    background:var(--surface);
-    border:1px solid var(--pane-border); border-radius:var(--rad-in);
+    border:1px solid transparent; border-radius:var(--rad-in);
+    background:linear-gradient(var(--surface),var(--surface)) padding-box,
+               var(--hairline) border-box;
     display:flex; flex-direction:column; overflow:hidden;
   }
   .hdr{
@@ -136,8 +142,9 @@
         justify-content:space-between; gap:var(--gap)}
   .btn{
     flex:none; height:34px; border-radius:var(--rad-in); cursor:pointer;
-    border:1px solid var(--pane-border);
-    background:var(--surface-btn);
+    border:1px solid transparent;
+    background:linear-gradient(var(--surface-btn),var(--surface-btn)) padding-box,
+               var(--hairline) border-box;
     color:var(--btn-ink);
     display:grid; place-items:center;
     transition:background .14s,color .14s,border-color .14s,
