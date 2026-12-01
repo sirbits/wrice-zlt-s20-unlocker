@@ -517,7 +517,9 @@ async function loadBands(){var d=await post('/api/dev/bands',{});
   document.getElementById('bandboxes').innerHTML=sup.map(function(b){
     return '<label class="bandtile'+(locked.indexOf(b)>=0?' on':'')+'">'
       +'<input type="checkbox" value="'+b+'" onchange="bandCount()"'+(locked.indexOf(b)>=0?' checked':'')+'>'
-      +'<span>B'+b+'</span></label>';}).join('');
+      +'<span>B'+b+' <span class="mut" style="font-size:9px;font-weight:400">'
+      +({1:'2100',2:'1900',3:'1800',5:'850',7:'2600',8:'900',12:'700',13:'700',17:'700',20:'800',25:'1900',26:'850',28:'700',30:'2300',38:'2600',39:'1900',40:'2300',41:'2500',66:'AWS-3',71:'600'}[b]||'')
+      +'</span></span></label>';}).join('');
   var dv=document.getElementById('banddev');
   if(dv){if(!d.ok)dv.innerHTML='<span class=bad>read failed: '+esc2(d.error||'')+'</span>';
     else dv.innerHTML=(locked.length?('locked on device: <b>'+bandList(locked)+'</b>'):'device: <b>no band restriction</b>')
