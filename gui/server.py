@@ -1105,6 +1105,27 @@ opChange();refresh();loadFiles();loadDevCfg();loadRecv();connectWS();
 setInterval(function(){if(!WSOK)refresh();},4000);  // poll only if WS is down
 </script>"""
 
+def _lan_ip_for(host: str) -> str:
+    """This PC's address on the device's subnet (what the CPE can reach)."""
+    dst = host or ""
+    if not dst:
+        try:
+            dst = next(ip for ip in socket.gethostbyname_ex(socket.gethostname())[2]
+                       if not ip.startswith("127."))
+        except Exception:  # noqa: BLE001
+            dst = ""
+    if not dst:
+        return ""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect((dst, 9))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return ""
+
+
 class _Handler(BaseHTTPRequestHandler):
     state: _State = None
 
