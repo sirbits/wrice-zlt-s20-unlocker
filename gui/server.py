@@ -512,7 +512,7 @@ async function selNet(){var d=await post('/api/dev/network',{op:'select',plmn:do
 function esc2(s){return (s==null?'':(''+s)).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}
 function bandList(a){return (a&&a.length)?a.map(function(x){return 'B'+x;}).join(', '):'none';}
 async function loadBands(){var d=await post('/api/dev/bands',{});
-  var sup=(d.ok&&d.supported&&d.supported.length)?d.supported:[1,2,3,5,7,8,20,28,38,40,41];
+  var sup=(d.ok&&d.bands&&d.bands.length)?d.bands:((d.ok&&d.supported&&d.supported.length)?d.supported:[1,2,3,5,7,8,20,28,38,40,41]);
   var locked=(d.ok&&d.locked)?d.locked:[];
   document.getElementById('bandboxes').innerHTML=sup.map(function(b){
     return '<label class="bandtile'+(locked.indexOf(b)>=0?' on':'')+'">'
@@ -625,8 +625,17 @@ loadStatus();
 
 _FILES = r"""<div class="wrap">
 <h1>Files</h1>
-<div class="sub" style="margin:-4px 0 14px">Browse the device filesystem over a root shell. Click a folder to open it; click a file (or a folder's Download) to pull it to your Desktop over TFTP - no base64 needed on the device.</div>
+<div class="sub" style="margin:-4px 0 14px">One panel, two directions: pull files off the router or push one to it. Transfers go over TFTP/wget on the device, so nothing extra is needed on the unit.</div>
 <div class="card">
+<div class="cardhead"><h3 style="margin:0">Transfer</h3>
+<span class="row" style="gap:8px;align-items:center">
+<select id="fsmode" onchange="fsMode()">
+<option value="down" selected>Download from router</option>
+<option value="up">Upload to router</option>
+</select>
+<span id="fsmodehint" class="hint">click a folder to open it, a file to pull it to your Desktop</span></span></div>
+
+<div id="pane_down">
 <div class="row" style="gap:8px;align-items:center;margin-bottom:10px">
 <button id="up" onclick="up()" title="Parent folder">Up</button>
 <input id="path" value="/" onkeydown="if(event.key==='Enter')go()" style="flex:1;font-family:var(--mono)">
@@ -636,8 +645,7 @@ _FILES = r"""<div class="wrap">
 <div class="scroll" style="max-height:52vh"><table id="tbl" data-keep style="width:100%;border-collapse:collapse"><tbody></tbody></table></div>
 </div>
 
-<div class="card">
-<div class="cardhead"><h3 style="margin:0">Upload to the router</h3><span class="hint">from this PC</span></div>
+<div id="pane_up" style="display:none">
 <div class="fgrid c3">
 <div class="field"><label>File</label><input id="upfile" type="file"></div>
 <div class="field"><label>Target folder</label><input id="updir" value="/tmp" placeholder="/tmp" style="font-family:var(--mono)"></div>
@@ -647,9 +655,19 @@ _FILES = r"""<div class="wrap">
 <div class="hint" style="margin-top:8px">The device fetches the file from this app with its own <code>wget</code>, so nothing extra is needed on the router, and the size is read back to confirm it arrived whole. The folder must already exist (e.g. <code>/tmp</code>, <code>/mnt/userdata</code>).</div>
 </div>
 </div>
+</div>
 <script>
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
 var CUR='/';
+function fsMode(){
+  var up=document.getElementById('fsmode').value==='up';
+  document.getElementById('pane_down').style.display=up?'none':'';
+  document.getElementById('pane_up').style.display=up?'':'none';
+  document.getElementById('fsmodehint').textContent=up
+    ?'pick a file here, then say where it goes on the router'
+    :'click a folder to open it, a file to pull it to your Desktop';
+  if(up){var d=document.getElementById('updir');if(!d.value||d.value==='/tmp')d.value=CUR||'/tmp';}
+}
 async function uploadFile(){
   var inp=document.getElementById('upfile'),st=document.getElementById('upst');
   var f=inp.files&&inp.files[0];
@@ -1128,6 +1146,9 @@ def _lan_ip_for(host: str) -> str:
 
 class _Handler(BaseHTTPRequestHandler):
     state: _State = None
+    # Set on the LAN-facing listener: it serves the CWMP endpoint and file
+    # transfer for the CPE only, never the console (that stays on loopback).
+    lan_only = False
 
     def log_message(self, *a):
         pass
@@ -1153,6 +1174,9 @@ class _Handler(BaseHTTPRequestHandler):
     # -- GET --
     def do_GET(self):
         p = self.path.split("?", 1)[0]
+        if self.lan_only and not (p.startswith("/files/")
+                                  or p.startswith("/received/")):
+            return self._send(403, b"console is local only")
         if p == "/":
             self._send(200, _page("wrice management", _LANDING,
                                   self.state.device_host))
@@ -1631,6 +1655,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         p = self.path.split("?", 1)[0]
+        if self.lan_only and not (p == "/cwmp" or p.startswith("/upload/")):
+            return self._send(403, b"console is local only")
         if p == "/cwmp":
             return self._handle_cwmp()
         if p.startswith("/upload/"):  # some CPEs POST the Upload body
@@ -1753,7 +1779,9 @@ class _Handler(BaseHTTPRequestHandler):
                 a.queue_rpc_methods()
             elif op == "schedule":
                 a.queue_schedule_inform(int(b.get("delay", 5) or 5))
-            return {"ok": True}
+            # Poke the CPE now; otherwise the RPC waits for the periodic Inform
+            # (300 s by default), which is what made the page feel slow.
+            return {"ok": True, "cr": self._tr069_cr_now()}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
 
@@ -1900,7 +1928,8 @@ class _Handler(BaseHTTPRequestHandler):
             return HOST_BIND
 
     def _file_base(self):
-        return "%s:%d" % (self._lan_ip(), self.server.server_address[1])
+        port = getattr(self.state, "acs_port", 0) or self.server.server_address[1]
+        return "%s:%d" % (self._lan_ip(), port)
 
     def _tr069_download(self, b):
         """Send a file TO the device (Download RPC). The device fetches it from
@@ -2048,6 +2077,11 @@ class _Handler(BaseHTTPRequestHandler):
                     if not out["state"]:
                         out["state"] = str(d.get("band_state", "") or "")
             out["supported"] = self._parse_bands(c.get("tz_lte_bands"))
+            # The modem only advertises a subset; locked (and other common)
+            # bands can still be selected, so show them too instead of hiding.
+            base = [1,2,3,5,7,8,12,13,17,20,25,26,28,30,38,39,40,41,66,71]
+            out["bands"] = sorted(set(out["supported"]) | set(base)
+                                 | set(out["locked"]))
             return out
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
@@ -2806,7 +2840,29 @@ class MgmtServer:
         self.state = _State(device_host, password)
         self.port = port
         self._httpd = None
+        self._lan_httpd = None
         self._thread = None
+
+    def _start_lan(self) -> None:
+        """Open the CPE-facing listener: /cwmp, /files, /upload only.
+
+        The console must not be exposed on the LAN, but the CPE has to reach the
+        ACS and the files for Download/Upload RPCs. Both listeners share one
+        _State, so they see the same ACS session.
+        """
+        self.state.acs_port = 0
+        lan = _lan_ip_for(self.state.device_host)
+        if not lan or lan.startswith("127."):
+            return
+        handler = type("H", (_Handler,), {"state": self.state, "lan_only": True})
+        try:
+            self._lan_httpd = _ExclusiveServer((lan, 0), handler)
+        except OSError:
+            self._lan_httpd = None
+            return
+        self.state.acs_port = self._lan_httpd.server_address[1]
+        threading.Thread(target=self._lan_httpd.serve_forever,
+                         daemon=True).start()
 
     def start(self):
         """Serve the console on loopback, on any free port if 8720 is taken.
@@ -2827,13 +2883,19 @@ class MgmtServer:
         self.port = self._httpd.server_address[1]
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()
+        self._start_lan()
         return self.url
 
     def stop(self):
-        if self._httpd:
-            self._httpd.shutdown()
-            self._httpd.server_close()
-            self._httpd = None
+        for srv in (self._lan_httpd, self._httpd):
+            if srv:
+                try:
+                    srv.shutdown()
+                    srv.server_close()
+                except Exception:  # noqa: BLE001
+                    pass
+        self._lan_httpd = None
+        self._httpd = None
 
     @property
     def url(self):
