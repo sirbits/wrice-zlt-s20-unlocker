@@ -11,12 +11,12 @@
     --accent:#c15f3c; --accent2:#a84e2f; --accentdim:#f7e9e2;
     --ok:#2f9e6b; --warn:#b07d2b; --bad:#b84a3a;
 
-    /* Geometry. --rad is the window's own corner radius and MUST equal the
-       SetWindowRgn value in app.py. Everything inside uses --rad-in =
-       --rad - padding, so an inner corner nests inside the window arc and can
-       never look rounder than the window. Panels, buttons, inputs: one radius. */
-    --rad:12px; --gap:6px;
-    --rad-in:calc(var(--rad) - var(--gap));
+    /* Geometry. ONE radius: the window frame and everything inside it share
+       --rad, so the pane corners and the window corners match exactly (app.py
+       reads this value to size the Win32 region, so they cannot drift apart).
+       --gap is the transparent gutter between the frame edge and the panes. */
+    --rad:5px; --gap:6px;
+    --rad-in:var(--rad);
 
     /* Clean white glass: a white pane, not a tinted one. The fill is nearly
        opaque white, the rim is a bright hairline, and a single cool shadow

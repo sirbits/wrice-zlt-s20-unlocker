@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -305,6 +306,19 @@ class Api:
             print(msg)
 
 
+def _css_radius(default: int = 8) -> int:
+    """The frame radius the page actually uses (--rad in index.html)."""
+    try:
+        html = (Path(__file__).resolve().parent / "web" / "index.html").read_text(
+            encoding="utf-8")
+        m = re.search(r"--rad\s*:\s*(\d+)\s*px", html)
+        if m:
+            return int(m.group(1))
+    except OSError:
+        pass
+    return default
+
+
 def _round_corners(window) -> None:
     """Round the frameless window's own corners to match the inner panel.
 
@@ -404,16 +418,22 @@ def _round_corners(window) -> None:
             user32.GetWindowRect(hwnd, ctypes.byref(r))
             w, h = r.right - r.left, r.bottom - r.top
             if w > 0 and h > 0:
-                # 12 CSS px is --rad in index.html, kept in step so an inner
-                # corner can never be rounder than the window. The region is in
-                # physical pixels, so scale by the window DPI, not by width.
+                # The radius comes from index.html's --rad, so the frame and
+                # the panes always match. The region is in physical pixels, so
+                # scale by the window DPI, not by width.
                 dpi = 96
                 try:
                     dpi = int(user32.GetDpiForWindow(hwnd)) or 96
                 except Exception:  # noqa: BLE001
                     pass
-                rad = max(8, round(12 * dpi / 96.0))
-                rgn = gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, rad * 2, rad * 2)
+                rad = max(4, round(_css_radius() * dpi / 96.0))
+                # The region is binary, so its own edge is always aliased. Keep
+                # it OUTSIDE the painted (antialiased) CSS frame edge by 2px so
+                # the visible corner comes from the renderer, not from the clip,
+                # which is what made the four corners look rough.
+                pad = 2
+                rgn = gdi32.CreateRoundRectRgn(-pad, -pad, w + pad + 1, h + pad + 1,
+                                               (rad + pad) * 2, (rad + pad) * 2)
                 user32.SetWindowRgn(hwnd, rgn, True)
                 # A region only takes effect on the next frame change; without
                 # this the window keeps painting its old square shape.
