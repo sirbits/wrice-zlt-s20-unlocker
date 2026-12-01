@@ -30,10 +30,10 @@
        colour runs from a light catch at the top-left to a soft shade at the
        bottom-right, like the edge of a glass tile. Still a single border. */
     --hairline:linear-gradient(145deg,#ffffff 0%,#dfe5ec 38%,#b9c3d0 100%);
-    /* Lift: a tight contact shadow plus a short soft one below, so the pane
-       and the buttons sit just above the glass. Kept short on purpose: the
-       gutter is only 6px, and a long shadow would fog it. */
-    --lift:0 1px 1px rgba(20,30,48,.14),0 3px 7px -1px rgba(20,30,48,.22);
+    /* Lift: a soft shadow with NO offset, so it is the same on all four
+       sides, plus a faint tight one to define the edge. Kept short on
+       purpose: the gutter is only 6px, and a long shadow would fog it. */
+    --lift:0 0 1px rgba(20,30,48,.12),0 0 5px rgba(20,30,48,.17);
     /* Surfaces are SOLID. Only the gutters are glass: with no blur behind
        the window, a translucent pane lets the wallpaper streak through the
        text and the buttons, which reads as a smudge, not as glass. */
@@ -55,7 +55,7 @@
     --rim:rgba(255,255,255,.22); --edge:rgba(0,0,0,.50);
     --pane-border:#3d4551;
     --hairline:linear-gradient(145deg,#6b7686 0%,#3b434f 38%,#252b34 100%);
-    --lift:0 1px 1px rgba(0,0,0,.40),0 3px 8px -1px rgba(0,0,0,.55);
+    --lift:0 0 1px rgba(0,0,0,.34),0 0 6px rgba(0,0,0,.46);
     --surface:#1a1e25; --surface-btn:var(--surface); --btn-ink:#dde3ec;
     --surface-btn-hover:#2a303a;
     --glint:rgba(255,255,255,.30);
