@@ -189,18 +189,39 @@ class Api:
         import webbrowser
         try:
             url = self._ensure_server()
-            webbrowser.open(url + path)
-            self._alert("Opened " + url + path + " in your browser.")
+            full = url + path
+            opened = False
+            try:
+                opened = bool(webbrowser.open(full))
+            except Exception:  # noqa: BLE001
+                opened = False
+            if not opened:
+                try:
+                    import os as _os
+                    _os.startfile(full)   # Windows fallback
+                    opened = True
+                except Exception:  # noqa: BLE001
+                    opened = False
+            print("management console:", full)
+            if opened:
+                self._alert("Opened " + full + " in your browser.")
+            else:
+                self._alert("Could not open a browser. Open this URL manually: " + full)
         except Exception as e:  # noqa: BLE001
             self._alert(f"Could not start management server: {e}")
 
     def _ensure_server(self) -> str:
-        if self._server is None:
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-            from server import MgmtServer  # noqa: E402
-            self._server = MgmtServer(HOST, self._pw, username=getattr(self, "_user", "admin"))
-            self._server.start()
-        return self._server.url
+        if self._server is not None and getattr(self._server, "_httpd", None) is not None:
+            return self._server.url
+        # Drop any half-started instance so a previous failure does not poison
+        # the cache; the next click retries cleanly.
+        self._server = None
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from server import MgmtServer  # noqa: E402
+        srv = MgmtServer(HOST, self._pw, username=getattr(self, "_user", "admin"))
+        srv.start()                      # raises on failure -> not cached
+        self._server = srv
+        return srv.url
 
     # -- data --------------------------------------------------------------
 
