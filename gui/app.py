@@ -44,6 +44,9 @@ HOST = os.environ.get("ZLT_HOST", "192.168.1.1")
 # MyExe VPN geometry (stack column 386, total stack height 311).
 WIN_W, WIN_H = 400, 311
 CLAY = "#fdfaf7"
+# Opacity of the white tint behind the page's gutters: 0 is fully clear,
+# 1 is solid white. 0.2 leaves the gutters 80% see-through.
+GLASS_ALPHA = 0.2
 
 
 def _signal_bars(rsrp: str) -> int:
@@ -306,37 +309,28 @@ class Api:
             print(msg)
 
 
-def _css_radius(default: int = 8) -> int:
-    """The frame radius the page actually uses (--rad in index.html)."""
-    try:
-        html = (Path(__file__).resolve().parent / "web" / "index.html").read_text(
-            encoding="utf-8")
-        m = re.search(r"--rad\s*:\s*(\d+)\s*px", html)
-        if m:
-            return int(m.group(1))
-    except OSError:
-        pass
-    return default
-
-
 def _round_corners(window) -> None:
-    """Round the frameless window's own corners to match the inner panel.
+    """Make the frameless window tinted glass with Windows' own round corners.
 
-    Uses DWM's window corner preference (Win11), the same attribute MyExe VPN
-    uses to square its corners - here set to ROUND. Reading the Form HWND is
-    thread-safe; this never touches WebView2 COM, so it is safe off-thread.
+    The page leaves its gutters unpainted and the WebView2 background is
+    transparent, so what shows there is the window's own surface. That surface
+    is a DWM accent: a white tint at GLASS_ALPHA over the desktop, so the
+    gutters are see-through but not fully clear. The window stays an ordinary
+    (not layered, not colour-keyed) window, which is what keeps the mouse
+    working: a colour key made every pixel click-through and killed dragging.
+    Only the Form HWND is touched, never WebView2 COM, so this is safe
+    off-thread.
     """
     if sys.platform != "win32":
         return
     import ctypes
     import time
 
+    # Let DWM round and outline the window (Win11). Its radius is the 8px the
+    # page uses for --rad. No SetWindowRgn: a window with a region loses the
+    # DWM corners and border, and the accent ignores the region anyway.
     DWMWA_WINDOW_CORNER_PREFERENCE = 33
-    # We clip the shape ourselves, so DWM must not add its own ~8px rounding
-    # on top: on top-level windows DWM paints its material across the whole
-    # rectangle, which is why a rounded region looked square while acrylic
-    # was on.
-    DWMWCP_DONOTROUND = 1
+    DWMWCP_ROUND = 2
     try:
         dwm = ctypes.WinDLL("dwmapi")
     except Exception:
@@ -347,81 +341,66 @@ def _round_corners(window) -> None:
                     ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
     user32 = ctypes.windll.user32
-    gdi32 = ctypes.windll.gdi32
-    pref = ctypes.c_int(DWMWCP_DONOTROUND)
+    pref = ctypes.c_int(DWMWCP_ROUND)
 
-    # See-through by colour key. pywebview makes the WebView2 background
-    # transparent, but the form behind it still paints its own opaque surface,
-    # so the unpainted parts of the page showed that instead of the desktop.
-    # Painting the form in one key colour and declaring that colour transparent
-    # makes every pixel the page leaves empty a real hole in the window. The
-    # key is an off-white nothing in the page uses: antialiased edges blend
-    # toward it, so on the white panels the fringe is invisible.
-    keyed = []
+    # Undocumented (WCA_ACCENT_POLICY = 19) but present on Windows 10/11; a
+    # failure here just leaves an opaque window.
+    class ACCENT_POLICY(ctypes.Structure):
+        _fields_ = [("AccentState", ctypes.c_int), ("AccentFlags", ctypes.c_int),
+                    ("GradientColor", ctypes.c_uint), ("AnimationId", ctypes.c_int)]
 
-    def see_through():
-        if keyed:
+    class COMPOSITION_ATTR(ctypes.Structure):
+        _fields_ = [("Attribute", ctypes.c_int), ("Data", ctypes.c_void_p),
+                    ("SizeOfData", ctypes.c_size_t)]
+
+    class MARGINS(ctypes.Structure):
+        _fields_ = [("cLeftWidth", ctypes.c_int), ("cRightWidth", ctypes.c_int),
+                    ("cTopHeight", ctypes.c_int), ("cBottomHeight", ctypes.c_int)]
+
+    ACCENT_ENABLE_TRANSPARENTGRADIENT = 2
+    # GradientColor is AABBGGRR: white at GLASS_ALPHA.
+    tint = (int(round(GLASS_ALPHA * 255)) << 24) | 0xFFFFFF
+    accent = ACCENT_POLICY(ACCENT_ENABLE_TRANSPARENTGRADIENT, 2, tint, 0)
+    comp = COMPOSITION_ATTR(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p),
+                            ctypes.sizeof(accent))
+    margins = MARGINS(-1, -1, -1, -1)
+
+    # The form must paint black: on a glass frame black is "no colour", so
+    # the tint shows through. Any other back colour paints over the glass and
+    # the gutters come out opaque. Set on the UI thread, and retried from
+    # apply() because window.native is not there yet when this starts.
+    black = []
+
+    def paint_black() -> None:
+        if black:
             return
         try:
             from System import Action
             from System.Drawing import Color
             form = window.native
-            key = Color.FromArgb(253, 253, 252)
-
-            def set_key():
-                form.BackColor = key
-                form.TransparencyKey = key
-
-            form.Invoke(Action(set_key))
-            keyed.append(True)
+            if form is None:
+                return
+            form.Invoke(Action(lambda: setattr(form, "BackColor", Color.Black)))
+            black.append(True)
         except Exception as exc:  # noqa: BLE001
-            _log("colour key not set: %s" % exc)
+            _log("glass back colour not set: %s" % exc)
 
-    def apply(hwnd):
-        # 0) key out the form's own surface (this is the see-through part)
-        see_through()
-        # 1) DWM corner preference (works on normal windows).
+    def apply(hwnd) -> bool:
+        paint_black()
         if dwm is not None:
             try:
+                # Without the frame extended into the client area the
+                # transparent WebView2 composites against black.
+                dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
                 dwm.DwmSetWindowAttribute(
                     hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(pref), 4)
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
-        # 2) Hard region clip - a normal window needs this; a layered
-        # (transparent) window ignores it and gets its shape from the pane's CSS
-        # radius instead. Harmless in that case, so it stays for the opaque
-        # fallback. Sized from the real window rect so it is DPI-correct.
         try:
-            r = RECT()
-            user32.GetWindowRect(hwnd, ctypes.byref(r))
-            w, h = r.right - r.left, r.bottom - r.top
-            if w > 0 and h > 0:
-                # The radius comes from index.html's --rad, so the frame and
-                # the panes always match. The region is in physical pixels, so
-                # scale by the window DPI, not by width.
-                dpi = 96
-                try:
-                    dpi = int(user32.GetDpiForWindow(hwnd)) or 96
-                except Exception:  # noqa: BLE001
-                    pass
-                rad = max(4, round(_css_radius() * dpi / 96.0))
-                # The region is binary, so its own edge is always aliased. Keep
-                # it OUTSIDE the painted (antialiased) CSS frame edge by 2px so
-                # the visible corner comes from the renderer, not from the clip,
-                # which is what made the four corners look rough.
-                pad = 2
-                rgn = gdi32.CreateRoundRectRgn(-pad, -pad, w + pad + 1, h + pad + 1,
-                                               (rad + pad) * 2, (rad + pad) * 2)
-                user32.SetWindowRgn(hwnd, rgn, True)
-                # A region only takes effect on the next frame change; without
-                # this the window keeps painting its old square shape.
-                user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
-                                    SWP_FRAMECHANGED | SWP_NOMOVE
-                                    | SWP_NOSIZE | SWP_NOZORDER)
-        except Exception:
-            pass
+            return bool(user32.SetWindowCompositionAttribute(hwnd, ctypes.byref(comp)))
+        except Exception:  # noqa: BLE001
+            return False
 
-    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER = 0x20, 0x2, 0x1, 0x4
     WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
     pid = os.getpid()
 
@@ -429,8 +408,7 @@ def _round_corners(window) -> None:
         """This process's visible top-level window, sized like the app.
 
         window.native.Handle is the direct route, but it is backend-specific
-        and raises on some pywebview builds - and a silent exception there is
-        exactly how the window stayed square. Enumerating is dependency-free.
+        and raises on some pywebview builds. Enumerating is dependency-free.
         """
         found = []
 
@@ -449,13 +427,6 @@ def _round_corners(window) -> None:
         user32.EnumWindows(WNDENUMPROC(cb), 0)
         return found[0] if found else 0
 
-    def has_region(hwnd) -> bool:
-        chk = gdi32.CreateRectRgn(0, 0, 0, 0)
-        try:
-            return user32.GetWindowRgn(hwnd, chk) != 0
-        finally:
-            gdi32.DeleteObject(chk)
-
     deadline = time.time() + 15.0
     hwnd = 0
     while time.time() < deadline:
@@ -464,19 +435,16 @@ def _round_corners(window) -> None:
                 hwnd = int(window.native.Handle)
             except Exception:  # noqa: BLE001
                 hwnd = find_hwnd()
-        if hwnd:
-            apply(hwnd)
-            if has_region(hwnd):
-                # WebView2 lays out after the first paint and can reset the
-                # region, so keep re-applying for a moment.
-                for _ in range(6):
-                    time.sleep(0.2)
-                    apply(hwnd)
-                _log("window region set (hwnd %s)" % hwnd)
-                return
+        if hwnd and apply(hwnd) and black:
+            # WebView2 lays out after the first paint and can reset the
+            # composition, so keep re-applying for a moment.
+            for _ in range(6):
+                time.sleep(0.2)
+                apply(hwnd)
+            _log("window glass set (hwnd %s)" % hwnd)
+            return
         time.sleep(0.15)
-    _log("window region NOT set (hwnd %s)" % hwnd)
-
+    _log("window glass NOT set (hwnd %s)" % hwnd)
 
 def main() -> int:
     api = Api()
