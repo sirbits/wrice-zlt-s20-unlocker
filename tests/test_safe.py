@@ -185,6 +185,31 @@ def offline() -> None:
     assert "orange_lock_plmn_state" not in fake.store, fake.store
 
     print("unlock view: PASS (per-device keys, no cross-unit noise)")
+    # -- one shell per device: a view's close() must not kill the session --
+    import threading
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "gui"))
+    import server as mgmt
+
+    class FakeDevShell:
+        def __init__(self):
+            self.closed = 0
+            self.calls = []
+
+        def exec(self, cmd, settle=0.6):
+            self.calls.append(cmd)
+            return "1"
+
+        def close(self):
+            self.closed += 1
+
+    raw = FakeDevShell()
+    shared = mgmt._SharedShell(raw, threading.RLock())
+    shared.exec("echo 1")
+    shared.close()          # a view finishing must NOT close the session
+    assert raw.closed == 0, "shared close() closed the device session"
+    assert raw.calls == ["echo 1"], raw.calls
+    print("shell reuse: PASS (one session survives view close)")
+
 
 
 

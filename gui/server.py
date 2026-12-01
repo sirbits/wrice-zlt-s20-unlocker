@@ -71,14 +71,47 @@ def _saved_reading(host: str, kind: str) -> Optional[Dict]:
     return (_readings().get(host) or {}).get(kind)
 
 
+class _SharedShell:
+    """Borrowed view of the one device shell held in _State.
+
+    Views call close() when they are done; on a shared session that is a no-op,
+    so the next view (and the next operation) reuses the same login instead of
+    opening its own telnet connection. exec() is serialised because TelnetShell
+    is not thread-safe and several views can ask at the same moment.
+    """
+
+    def __init__(self, sh, lock):
+        self._sh, self._lk = sh, lock
+
+    def exec(self, cmd: str, settle: float = 0.6) -> str:
+        with self._lk:
+            return self._sh.exec(cmd, settle=settle)
+
+    def close(self) -> None:
+        """Deliberately does nothing: the session outlives the view."""
+
+    @property
+    def sock(self):
+        return getattr(self._sh, "sock", None)
+
+    def _read(self, *a, **k):
+        with self._lk:
+            return self._sh._read(*a, **k)
+
+    def _write(self, *a, **k):
+        with self._lk:
+            return self._sh._write(*a, **k)
+
+
 class _State:
     def __init__(self, device_host: str, password: Optional[str]):
         self.device_host = device_host
         self.device_hosts = [device_host]
         self.password = password
         self.lock = threading.Lock()
-        self.shell = None
+        self.shell = None                  # the one device shell, shared
         self.shell_transport = ""
+        self.shell_lock = threading.RLock()   # serialise exec across views
         self.acs = acsmod.Acs()
 
     def client(self) -> ZltClient:
@@ -708,7 +741,12 @@ function connect(){
       // colourise ls (dirs/files/executables) for this session, then show a prompt
       ws.send("alias ls='ls --color=auto' ll='ls -la --color=auto' 2>/dev/null\r");
     }},300);};
-  ws.onmessage=function(e){if(typeof e.data==='string'){term.write(e.data);ringAdd(e.data);}
+  ws.onmessage=function(e){if(typeof e.data==='string'){
+      if(e.data.charAt(0)==='\x01'){try{var m=JSON.parse(e.data.slice(1));
+          if(m.fatal){want=false;setConn('offline');
+            if(m.message)term.write('\r\n\x1b[31m[shell] '+m.message+'\x1b[0m\r\n');}
+        }catch(x){}return;}
+      term.write(e.data);ringAdd(e.data);}
     else{var u=new Uint8Array(e.data);term.write(u);ringAdd(dec?dec.decode(u):'');}};
   ws.onclose=function(){if(WS!==ws)return;WS=null;if(!want){setConn('offline');return;}
     retry++;
@@ -1210,12 +1248,35 @@ class _Handler(BaseHTTPRequestHandler):
                     else " (flag set; it may need a reboot)")
             wsend("\r\n[shell] telnet daemon not listening%s\r\n" % tail)
             return
+        # Log in BEFORE the socket becomes a raw terminal. The stock telnetd on
+        # 4719 prints "TZ login:"; attaching xterm straight to it made the first
+        # keystrokes the username and the daemon then dropped the session, which
+        # is exactly the endless connect/disconnect loop. A no-login busybox
+        # telnetd (port 23) is unaffected: connect() returns at once, no prompt.
+        pw = self.state.password if self.state.password is not None else "admin"
+        ts = None
         try:
-            dev = socket.create_connection((host, port), timeout=6.0)
-        except OSError as e:
-            wsend("\r\n[shell] connect %s:%d failed: %s\r\n" % (host, port, e))
+            ts = shmod.TelnetShell(host, port=port, timeout=8.0)
+            ts.connect(username="admin", password=pw)
+            dev = ts.sock
+            if dev is None:
+                raise OSError("no socket after login")
+            if "0" not in ts.exec("id -u", settle=0.6):
+                raise RuntimeError("logged in but not root - set the router "
+                                   "password in the app, or use ADB")
+        except Exception as e:  # noqa: BLE001
+            wsend("\x01" + json.dumps({"fatal": True,
+                                       "message": "login failed: %s" % e}))
+            wsend("\r\n[shell] could not get a root shell on %s:%d (%s).\r\n"
+                  % (host, port, e))
+            try:
+                if ts:
+                    ts.close()
+            except Exception:  # noqa: BLE001
+                pass
             return
-        wsend("\r\n[shell] connected %s:%d (telnet, raw PTY)\r\n" % (host, port))
+        wsend("\r\n[shell] connected %s:%d (telnet, root - session kept open)\r\n"
+              % (host, port))
 
         stop = threading.Event()
 
@@ -2324,16 +2385,63 @@ class _Handler(BaseHTTPRequestHandler):
         return {"ok": True, "host": host, "up": bool(
             shmod.probe_port(host, 80, timeout=0.6) or shmod.probe_port(host, 4719, timeout=0.6))}
 
+    def _ensure_device_shell(self):
+        """The one shell for this device: opened on demand, then reused.
+
+        Every view used to open its own telnet per operation, so the unit saw a
+        new session (and a new login) for each click. Now Files, Firmware,
+        Unlock and the on-box ops all go through state.shell, health-checked
+        before reuse. Falls back to the discovery transports (adb / ssh /
+        login telnet) when telnet is not up on this unit.
+        """
+        st = self.state
+        with st.shell_lock:
+            sh = st.shell
+            if sh is not None:
+                try:
+                    if "1" in sh.exec("echo $((0+1))", settle=0.5):
+                        return _SharedShell(sh, st.shell_lock)
+                except Exception:  # noqa: BLE001 - dead session, reopen
+                    pass
+                try:
+                    sh.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                st.shell = None
+
+            host = st.device_host
+            pw = st.password if st.password is not None else "admin"
+            err = []
+            port = shmod.first_open(host, shmod.TELNET_PORTS)
+            if port:
+                try:
+                    sh = shmod.open_shell(host, "telnet", username="admin",
+                                          password=pw)
+                    sh.exec("", settle=0.3)
+                    if "0" in sh.exec("id -u", settle=0.6):
+                        st.shell, st.shell_transport = sh, "telnet"
+                        return _SharedShell(sh, st.shell_lock)
+                    err.append("telnet %d: logged in but not root" % port)
+                    sh.close()
+                except Exception as e:  # noqa: BLE001
+                    err.append("telnet %d: %s" % (port, e))
+            try:
+                from zlts20 import discover as disc
+                sh, transport, login = disc.open_shell(host, timeout=6.0)
+                st.shell, st.shell_transport = sh, transport
+                return _SharedShell(sh, st.shell_lock)
+            except Exception as e:  # noqa: BLE001
+                err.append("discovery: %s" % e)
+            raise RuntimeError("no root shell on %s (%s)"
+                               % (host, "; ".join(err[-2:])))
+
     def _open_root_telnet(self):
-        """Open a short-lived telnet root shell (admin/admin) for a one-off op."""
-        host = self.state.device_host
-        pw = self.state.password if self.state.password is not None else "admin"
-        port = shmod.first_open(host, shmod.TELNET_PORTS)
-        if not port:
-            raise RuntimeError("telnet shell not reachable - open the Shell page and connect/enable it first")
-        sh = shmod.open_shell(host, "telnet", username="admin", password=pw)
-        sh.exec("", settle=0.3)
-        return sh
+        """Borrow the shared device shell - never a new telnet per operation.
+
+        Callers may close() it; that is a no-op, so the session stays warm for
+        the next view and the unit is not re-logged-in on every click.
+        """
+        return self._ensure_device_shell()
 
     def _fs_list(self, b):
         from zlts20 import onbox
@@ -2453,21 +2561,9 @@ class _Handler(BaseHTTPRequestHandler):
         from zlts20 import simunlock
         st = self.state
         host = st.device_host
-        pw = st.password if st.password is not None else "admin"
         sh = None
         try:
-            port = shmod.first_open(host, shmod.TELNET_PORTS)
-            if not port:
-                return self._offline_reading(
-                    host, "telnet shell not reachable on " + host
-                    + " (open the Shell page and connect/enable it first)")
-            sh = shmod.open_shell(host, "telnet", username="admin", password=pw)
-            sh.exec("", settle=0.4)  # swallow the login banner
-            probe = sh.exec("id -u", settle=0.6)
-            if "0" not in probe:
-                return self._offline_reading(
-                    host, "logged in but not root on " + host
-                    + " (check the admin password)")
+            sh = self._open_root_telnet()
             res = simunlock.unlock(sh) if do else simunlock.read_status(sh)
             if isinstance(res, dict) and not res.get("error"):
                 _save_reading(host, "unlock", res)
@@ -2544,11 +2640,9 @@ class _Handler(BaseHTTPRequestHandler):
     def _fw_list(self):
         st = self.state
         with st.lock:
-            if not st.shell:
-                return {"ok": False, "error": "connect the shell first"}
             try:
                 from zlts20 import firmware as fw
-                return {"ok": True, "parts": fw.read_mtd(st.shell)}
+                return {"ok": True, "parts": fw.read_mtd(self._ensure_device_shell())}
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": str(e)}
 
@@ -2556,13 +2650,12 @@ class _Handler(BaseHTTPRequestHandler):
         st = self.state
         dev = b.get("dev", "")
         with st.lock:
-            if not st.shell:
-                return {"ok": False, "error": "connect the shell first"}
             try:
+                sh = self._ensure_device_shell()
                 from zlts20 import firmware as fw
                 out_dir = os.path.join(os.path.expanduser("~"), "Desktop", "zlts20-firmware")
                 os.makedirs(out_dir, exist_ok=True)
-                parts = fw.read_mtd(st.shell)
+                parts = fw.read_mtd(sh)
                 targets = [p for p in parts if p["dev"] == dev] if dev else parts
                 if dev and not targets:
                     targets = [{"dev": dev, "name": dev.split("/")[-1]}]
@@ -2570,7 +2663,7 @@ class _Handler(BaseHTTPRequestHandler):
                 for p in targets:
                     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", p.get("name", "")) or p["dev"].split("/")[-1]
                     out = os.path.join(out_dir, "%s_%s.bin" % (p["dev"].split("/")[-1], safe))
-                    r = self._pull(st.shell, p["dev"], out)
+                    r = self._pull(sh, p["dev"], out)
                     r.update({"dev": p["dev"], "name": p.get("name", "")})
                     results.append(r)
                 return {"ok": any(r.get("ok") for r in results), "dir": out_dir, "result": results}

@@ -187,6 +187,17 @@ Status: [x]=done+in repo, [~]=partial, [ ]=pending.
   are %-decoded so spaces survive. Files page gains an Upload card (file,
   target folder, optional rename) and refreshes the listing at the target.
 
+- [x] Shell stability + reuse. The terminal looped connect/disconnect because
+  /ws/shell attached xterm raw to telnet 4719, where the stock telnetd prints
+  "TZ login:": the first keystroke became a username, the daemon dropped the
+  session, and the client reconnected forever. The bridge now logs in
+  server-side (admin + the app password) and verifies `id -u` is 0 before
+  handing over the socket; a failed login is a fatal message that stops the
+  retry loop instead of spinning. And a single device shell is now kept in
+  state.shell (shell_lock) and reused by Files, Firmware, Unlock and every
+  other view: they borrow a _SharedShell whose close() is a no-op, so no view
+  opens its own telnet any more and the unit is not re-logged-in per click.
+
 - Process: spec-driven, token-lean; every new request recorded here before coding.
 
 ## Rules
