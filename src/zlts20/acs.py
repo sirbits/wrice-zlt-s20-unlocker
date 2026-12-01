@@ -26,6 +26,7 @@ Single-session-simple: one CPE at a time, exactly the home-router case.
 from __future__ import annotations
 
 import threading
+import time
 import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Dict, List, Optional, Tuple
@@ -55,13 +56,19 @@ class Acs:
         self.attrs: Dict[str, Dict] = {}         # last GetParameterAttributes
         self.rpc_methods: List[str] = []         # CPE's GetRPCMethods result
         self.pending: List[Dict] = []            # queued RPCs (FIFO)
+        self.job_ttl = 90.0                          # pending RPC expires after this
+        self.last_inform = 0.0                   # unix time of the last Inform
         self.results: List[Dict] = []            # per-RPC outcomes (newest last)
         self._id = 0
         self.log: List[str] = []
+        # Raw CWMP bodies, newest last, so a slow or refusing CPE can be
+        # diagnosed instead of guessed at.
+        self.trace: List[Dict] = []
 
     # -- queue API (one method per RPC) ------------------------------------
 
     def _q(self, job: Dict) -> None:
+        job.setdefault("ts", time.time())
         with self.lock:
             self.pending.append(job)
 
@@ -141,6 +148,28 @@ class Acs:
         with self.lock:
             self.pending.clear()
 
+    def _expire_pending(self) -> None:
+        """Drop RPCs the device never answered, so pending never sticks forever.
+
+        A CPE that never sends the matching Response (aborted session, slow
+        ConnectionRequest, reboot) used to leave the job queued forever, which
+        is exactly the stuck 'Pending' the UI showed. Each job is stamped at
+        queue time and expires after job_ttl seconds, recording a failure.
+        """
+        now = time.time()
+        keep = []
+        for j in self.pending:
+            if now - float(j.get("ts", now)) > self.job_ttl:
+                self.results.append({
+                    "rpc": "Expired", "ok": False,
+                    "detail": "device never answered within %ds" % int(self.job_ttl),
+                    "op": j.get("op", ""),
+                })
+                self.log.append("-> expired %s" % self._describe(j)["detail"])
+            else:
+                keep.append(j)
+        self.pending[:] = keep
+
     # -- ConnectionRequest (outbound, makes the CPE call us now) -----------
 
     def connection_request(self, url: str, username: str = "", password: str = "",
@@ -174,6 +203,7 @@ class Acs:
 
     def state(self, acs_url: str) -> Dict:
         with self.lock:
+            self._expire_pending()
             return {
                 "acs_url": acs_url,
                 "inform": self.inform,
@@ -186,6 +216,11 @@ class Acs:
                 "cr_url": self.params.get(
                     "InternetGatewayDevice.ManagementServer.ConnectionRequestURL",
                     self.params.get("Device.ManagementServer.ConnectionRequestURL", "")),
+                "periodic_interval": self.params.get(
+                    "InternetGatewayDevice.ManagementServer.PeriodicInformInterval",
+                    self.params.get("Device.ManagementServer.PeriodicInformInterval", "")),
+                "last_inform": self.last_inform,
+                "trace": list(self.trace[-10:]),
                 "log": self.log[-40:],
             }
 
@@ -209,7 +244,23 @@ class Acs:
 
     # -- CWMP protocol -----------------------------------------------------
 
+    def _trace(self, direction: str, body: bytes) -> None:
+        text = (body or b"").decode("utf-8", "replace")
+        with self.lock:
+            self.trace.append({"dir": direction, "at": time.time(),
+                               "body": text[-4000:]})
+            del self.trace[:-24]
+
     def handle(self, raw: bytes) -> Tuple[bytes, int]:
+        self._trace("cpe", raw)
+        reply, code = self._dispatch(raw)
+        if reply:
+            self._trace("acs", reply)
+        return reply, code
+
+    def _dispatch(self, raw: bytes) -> Tuple[bytes, int]:
+        with self.lock:
+            self._expire_pending()
         if not raw.strip():
             return self._next_request()
         try:
@@ -254,6 +305,7 @@ class Acs:
             if ec is not None and ec.text:
                 events = [ec.text]
         with self.lock:
+            self.last_inform = time.time()
             self.inform = {
                 "oui": getk("OUI") or getk("Manufacturer"),
                 "manufacturer": getk("Manufacturer"),
