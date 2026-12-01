@@ -45,8 +45,9 @@ HOST = os.environ.get("ZLT_HOST", "192.168.1.1")
 WIN_W, WIN_H = 400, 311
 CLAY = "#fdfaf7"
 # Opacity of the white tint behind the page's gutters: 0 is fully clear,
-# 1 is solid white. 0.2 leaves the gutters 80% see-through.
-GLASS_ALPHA = 0.2
+# 1 is solid white. The page adds a sheen on top (index.html, body), and the
+# two together leave the gutters about 80% see-through.
+GLASS_ALPHA = 0.12
 
 
 def _signal_bars(rsrp: str) -> int:
