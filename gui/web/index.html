@@ -70,17 +70,25 @@
   .frame{
     position:fixed; inset:0; z-index:0; pointer-events:none;
     border-radius:var(--rad);
-    background:linear-gradient(158deg,rgba(255,255,255,.58) 0%,
-               rgba(255,255,255,.38) 48%,rgba(255,255,255,.50) 100%);
-    border:1px solid rgba(255,255,255,.62);
+    /* White glass everywhere the window is painted, so the frame and the rail
+       read as one clean white surface. Two rectangles, not one: the 6px gutter
+       between the main pane and the rail is left unpainted, which is what keeps
+       that strip showing the desktop. The rects are sized from the grid
+       (padding 6 + rail 38 + gap 6 = 50). */
+    background-image:linear-gradient(160deg,rgba(255,255,255,.95) 0%,
+                     rgba(255,255,255,.88) 54%,rgba(251,247,244,.92) 100%);
+    background-size:calc(100% - 50px) 100%,44px 100%;
+    background-position:0 0,100% 0;
+    background-repeat:no-repeat;
+    border:1px solid rgba(255,255,255,.72);
     box-shadow:inset 0 1px 0 rgba(255,255,255,.95),
                inset 0 0 0 1px rgba(255,255,255,.28);
-    -webkit-backdrop-filter:blur(16px) saturate(165%);
-    backdrop-filter:blur(16px) saturate(165%);
+    -webkit-backdrop-filter:blur(16px) saturate(150%);
+    backdrop-filter:blur(16px) saturate(150%);
   }
   :root[data-theme="dark"] .frame{
-    background:linear-gradient(158deg,rgba(30,35,42,.66) 0%,
-               rgba(18,21,26,.50) 48%,rgba(24,28,34,.60) 100%);
+    background-image:linear-gradient(160deg,rgba(32,37,45,.95) 0%,
+                     rgba(20,24,29,.90) 54%,rgba(25,29,35,.92) 100%);
     border-color:rgba(255,255,255,.16);
     box-shadow:inset 0 1px 0 rgba(255,255,255,.22),
                inset 0 0 0 1px rgba(255,255,255,.06);
