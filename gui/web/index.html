@@ -67,40 +67,37 @@
      show the desktop through it without being see-through-clear. Everything
      else sits above it. The radius here is --rad, the window's own radius, so
      the visible shape and the Win32 region agree. */
-  .frame{
-    position:fixed; inset:0; z-index:0; pointer-events:none;
-    border-radius:var(--rad);
-    /* White glass everywhere the window is painted, so the frame and the rail
-       read as one clean white surface. Two rectangles, not one: the 6px gutter
-       between the main pane and the rail is left unpainted, which is what keeps
-       that strip showing the desktop. The rects are sized from the grid
-       (padding 6 + rail 38 + gap 6 = 50). */
-    background-image:linear-gradient(160deg,rgba(255,255,255,.95) 0%,
-                     rgba(255,255,255,.88) 54%,rgba(251,247,244,.92) 100%);
-    background-size:calc(100% - 50px) 100%,44px 100%;
-    background-position:0 0,100% 0;
-    background-repeat:no-repeat;
-    border:1px solid rgba(255,255,255,.72);
+  /* The window's own white surface: TWO panels, one behind the main column and
+     one behind the rail, with the 6px gutter between them left unpainted so it
+     is genuinely see-through. A single full-window layer cannot do this: its
+     backdrop-filter frosts the gutter as well, which is why the gap looked
+     milky. Each panel paints and frosts only its own area. */
+  .back{
+    position:fixed; top:0; bottom:0; z-index:0; pointer-events:none;
+    background:linear-gradient(160deg,#ffffff 0%,#fefdfc 54%,#fdfbfa 100%);
+    border:1px solid rgba(255,255,255,.78);
     box-shadow:inset 0 1px 0 rgba(255,255,255,.95),
-               inset 0 0 0 1px rgba(255,255,255,.28);
-    -webkit-backdrop-filter:blur(16px) saturate(150%);
-    backdrop-filter:blur(16px) saturate(150%);
+               0 0 0 1px rgba(255,255,255,.24);
+    -webkit-backdrop-filter:blur(18px) saturate(140%);
+    backdrop-filter:blur(18px) saturate(140%);
   }
-  :root[data-theme="dark"] .frame{
-    background-image:linear-gradient(160deg,rgba(32,37,45,.95) 0%,
-                     rgba(20,24,29,.90) 54%,rgba(25,29,35,.92) 100%);
+  /* 38px rail + 6px padding on each side = 44; the 6px grid gap stays clear */
+  #backl{left:0; right:44px; border-radius:var(--rad) 0 0 var(--rad)}
+  #backr{right:0; width:44px; border-radius:0 var(--rad) var(--rad) 0}
+  :root[data-theme="dark"] .back{
+    background:linear-gradient(160deg,#20252d 0%,#181c22 54%,#14171c 100%);
     border-color:rgba(255,255,255,.16);
     box-shadow:inset 0 1px 0 rgba(255,255,255,.22),
-               inset 0 0 0 1px rgba(255,255,255,.06);
+               0 0 0 1px rgba(255,255,255,.05);
   }
 
   /* ---- left: main display column ---- */
   .main{
     position:relative; z-index:1; isolation:isolate;
     background:
-      linear-gradient(172deg,#ffffff 0%,#fdfbfa 52%,#f8f3ef 100%),
-      radial-gradient(120% 90% at 0% 0%,rgba(255,196,166,.16),rgba(255,196,166,0) 62%),
-      radial-gradient(120% 90% at 100% 100%,rgba(150,178,222,.14),rgba(150,178,222,0) 64%);
+      linear-gradient(172deg,#ffffff 0%,#ffffff 58%,#fdfcfb 100%),
+      radial-gradient(120% 90% at 0% 0%,rgba(255,196,166,.10),rgba(255,196,166,0) 62%),
+      radial-gradient(120% 90% at 100% 100%,rgba(150,178,222,.09),rgba(150,178,222,0) 64%);
     /* blurs the pane's own tint layers; the desktop behind is composited by
        Windows, so on a transparent window this reads as frosted glass */
     -webkit-backdrop-filter:blur(26px) saturate(180%) brightness(1.03);
@@ -187,7 +184,7 @@
   .btn{
     flex:none; height:34px; border-radius:var(--rad-in); cursor:pointer;
     border:1px solid var(--rim);
-    background:linear-gradient(168deg,#ffffff 0%,#f7f3f0 78%,#fbf8f6 100%);
+    background:linear-gradient(168deg,#ffffff 0%,#fdfdfd 78%,#fbfbfa 100%);
     -webkit-backdrop-filter:blur(26px) saturate(170%);
     backdrop-filter:blur(26px) saturate(170%);
     color:var(--muted);
@@ -265,7 +262,8 @@
 </style>
 </head>
 <body>
-  <div class="frame"></div>
+  <div class="back" id="backl"></div>
+  <div class="back" id="backr"></div>
   <section class="main pywebview-drag-region" id="drag" style="position:relative">
     <div class="hdr">
       <span class="logo">w<b>rice</b></span>
