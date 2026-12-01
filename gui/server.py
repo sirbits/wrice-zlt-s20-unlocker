@@ -169,7 +169,7 @@ def _page(title: str, body: str, dev: str = "") -> bytes:
     side = ('<aside class="side"><div class="side-brand">wrice<span>ZLT S20</span></div>'
             '<div class="side-dev"><label style="font-size:9px;color:var(--muted);letter-spacing:1px">DEVICE</label>'
             '<select id="devsel" onchange="switchDev(this.value)" title="Target device"></select>'
-            '<button onclick="populate()" title="Re-scan local links" style="margin-top:4px;width:100%;font-size:10px;padding:3px 6px">refresh list</button></div>'
+            '<button onclick="populate()" title="Re-scan local links" style="margin-top:4px;width:100%%;font-size:10px;padding:3px 6px">refresh list</button></div>'
             '<nav><a href="/device"%s>Device</a><a href="/unlock"%s>Unlock</a>'
             '<a href="/shell"%s>Shell</a><a href="/fs"%s>Files</a>'
             '<a href="/firmware"%s>Firmware</a><a href="/tr069"%s>TR-069</a></nav>'
