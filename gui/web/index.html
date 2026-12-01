@@ -71,16 +71,16 @@
        what makes it look like glass: light catching the top-left corner,
        clear through the middle, a softer return at the bottom-right. It is
        painted with alpha, so the desktop still shows through all of it. */
-    background:linear-gradient(135deg,rgba(255,255,255,.16) 0%,
-               rgba(255,255,255,.04) 30%,rgba(255,255,255,0) 58%,
-               rgba(255,255,255,.07) 100%);
+    background:linear-gradient(135deg,rgba(255,255,255,.06) 0%,
+               rgba(255,255,255,.02) 30%,rgba(255,255,255,0) 58%,
+               rgba(255,255,255,.03) 100%);
   }
   /* dark glass is a dark tint (app.py), so the sheen is only a faint catch of
      light; a strong white one would turn the dark glass grey */
   :root[data-theme="dark"] body{
-    background:linear-gradient(135deg,rgba(255,255,255,.09) 0%,
-               rgba(255,255,255,.02) 30%,rgba(255,255,255,0) 58%,
-               rgba(255,255,255,.04) 100%);
+    background:linear-gradient(135deg,rgba(255,255,255,.04) 0%,
+               rgba(255,255,255,.01) 30%,rgba(255,255,255,0) 58%,
+               rgba(255,255,255,.02) 100%);
   }
 
   /* The window's own outline and round corners are drawn by Windows (see
