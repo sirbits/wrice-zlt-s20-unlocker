@@ -28,6 +28,22 @@ def offline() -> None:
     assert _b64(_sha256_hex(rnd + pw)) == expect
     assert len(_sha256_hex("x")) == 64  # lowercase hex
 
+    # Login adapts to the firmware: an older build serves a random_login nonce,
+    # a newer one (LOGIN_SECURITY_SUPPORT) serves none. With an empty nonce the
+    # same formula Base64(sha256(nonce + pw)) reduces to Base64(sha256(pw)),
+    # which is what the newer build expects - one code path covers both.
+    assert _b64(_sha256_hex("" + pw)) == _b64(_sha256_hex(pw))
+    # The CSRFToken is raw on older firmware, sha256(token) on newer; discovered
+    # at login via the secure_token flag, so either variant's writes work.
+    cc = ZltClient("192.168.1.1")
+    cc.token = "abc123"
+    cc.secure_token = False
+    assert cc._csrf() == "abc123"
+    cc.secure_token = True
+    assert cc._csrf() == _sha256_hex("abc123")
+    cc.token = ""                      # empty token stays empty under either scheme
+    assert cc._csrf() == ""
+
     # proc_get URL shape + token injection, without touching the network.
     c = ZltClient("192.168.1.1")
     req = c.session.prepare_request(

@@ -103,6 +103,11 @@ class ZltClient:
         self.source_ip = source_ip or None
         self.token: Optional[str] = None
         self._logged_in = False
+        # Newer firmware (LOGIN_SECURITY_SUPPORT, e.g. the "Orange" Vue UI) ships
+        # no per-login random_login nonce and transmits the CSRFToken as
+        # sha256(token). Discovered at login, not hardcoded; older builds keep
+        # the raw token. See _csrf() and login().
+        self.secure_token = False
 
         self.session = requests.Session()
         if self.source_ip:
@@ -162,6 +167,16 @@ class ZltClient:
             return data
         return data
 
+    def _csrf(self) -> str:
+        """The CSRFToken value to transmit.
+
+        Newer firmware (LOGIN_SECURITY_SUPPORT) sends sha256(token); older
+        firmware sends the raw token. The flag is discovered at login, so a
+        variant on either scheme works through the same write path.
+        """
+        tok = self.token or ""
+        return _sha256_hex(tok) if (self.secure_token and tok) else tok
+
     def post(self, goform_id: str, **fields: Any) -> Dict[str, Any]:
         """POST proc_post for a goformId write. Injects the CSRFToken.
 
@@ -176,7 +191,7 @@ class ZltClient:
             "goformId": goform_id,
         }
         body.update({k: v for k, v in fields.items() if v is not None})
-        body["CSRFToken"] = self.token
+        body["CSRFToken"] = self._csrf()
 
         r = self.session.post(
             f"{self.base}/reqproc/proc_post",
@@ -213,7 +228,7 @@ class ZltClient:
         """
         if self.token is None:
             self.refresh_token()
-        fields: Dict[str, Any] = {"CSRFToken": (None, self.token or "")}
+        fields: Dict[str, Any] = {"CSRFToken": (None, self._csrf())}
         for k, v in (extra or {}).items():
             fields[k] = (None, str(v))
         files = {field: (filename, data, content_type)}
@@ -281,7 +296,17 @@ class ZltClient:
         (MAX_LOGIN_COUNT=5) and :class:`LoginError` on bad credentials.
         """
         self.refresh_token()
-        random_login = self.get_random_login()
+        # Discover the login scheme instead of assuming one. Older firmware
+        # serves a per-login random_login nonce; newer firmware
+        # (LOGIN_SECURITY_SUPPORT) serves none and hashes the CSRFToken on
+        # writes. Both reduce to Base64(sha256(random_login + password)) - with
+        # an empty nonce that is Base64(sha256(password)), which is exactly what
+        # the newer build expects, so one path covers both.
+        try:
+            random_login = self.get_random_login()
+        except ApiError:
+            random_login = ""
+        self.secure_token = (random_login == "")
         if encode:
             enc_pw = _b64(_sha256_hex(random_login + password))
         else:
@@ -294,7 +319,7 @@ class ZltClient:
                 "goformId": "LOGIN",
                 "username": _b64(username),
                 "password": enc_pw,
-                "CSRFToken": self.token,
+                "CSRFToken": self._csrf(),
             },
             timeout=self.timeout,
         )
