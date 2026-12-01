@@ -1148,22 +1148,25 @@ setInterval(function(){if(!WSOK)refresh();},4000);  // poll only if WS is down
 </script>"""
 
 def _lan_ip_for(host: str) -> str:
-    """This PC's address on the device's subnet (what the CPE can reach)."""
-    dst = host or ""
+    """This PC's address on the device's subnet (what the CPE can reach).
+
+    Opening a UDP socket to the device (without sending) makes the OS pick the
+    source address for that route, which is exactly the interface the CPE can
+    reach. Falls back to a local address only when no host is known.
+    """
+    dst = (host or "").strip()
     if not dst:
         try:
             dst = next(ip for ip in socket.gethostbyname_ex(socket.gethostname())[2]
                        if not ip.startswith("127."))
         except Exception:  # noqa: BLE001
-            dst = ""
-    if not dst:
-        return ""
+            return ""
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect((dst, 9))
         ip = s.getsockname()[0]
         s.close()
-        return ip
+        return ip if not ip.startswith("127.") else ""
     except OSError:
         return ""
 
@@ -2488,16 +2491,41 @@ class _Handler(BaseHTTPRequestHandler):
 
         def add(ip, label, source=""):
             ip = (ip or "").strip()
-            if ip and ip not in seen:
+            if not ip:
+                return
+            if ip not in seen:
                 seen.add(ip)
-                cands.append({"ip": ip, "label": label, "source": source})
+                cands.append({"ip": ip, "label": label, "source": source or ""})
+            else:
+                # Keep an interface binding if a later pass found one for an
+                # IP we already recorded without one (e.g. the current device).
+                for c in cands:
+                    if c["ip"] == ip:
+                        if (not c.get("source")) and source:
+                            c["source"] = source
+                        if (not c.get("label")) and label:
+                            c["label"] = label
+                        break
 
-        add(self.state.device_host, "current")
+        _links = []
+        try:
+            from zlts20 import discover as _d
+            _links = _d.local_links()
+            _src = ""
+            for _l in _links:
+                if (_l.get("gateway") == self.state.device_host
+                        or _d.same_subnet(_l.get("ip", ""), self.state.device_host)):
+                    _src = _l.get("ip", "")
+                    break
+        except Exception:  # noqa: BLE001
+            _src = ""
+        add(self.state.device_host, "current", _src)
 
         # Auto-detect: one probe per local link, bound to its own interface.
         try:
             from zlts20 import discover as disc
-            for link in disc.local_links():
+            links = _links if _links else disc.local_links()
+            for link in links:
                 gw = (link.get("gateway") or "").strip()
                 src = (link.get("ip") or "").strip()
                 if not gw or gw == src:
@@ -2523,10 +2551,15 @@ class _Handler(BaseHTTPRequestHandler):
         # up/down dot reflects real reachability, nothing is assumed.
         try:
             from zlts20 import discover as disc
+            links = _links if _links else disc.local_links()
             for ip in disc.COMMON_CPE_IPS:
-                src = disc.source_for(ip)
+                src = ""
+                for _l in links:
+                    if (_l.get("gateway") == ip or disc.same_subnet(_l.get("ip", ""), ip)):
+                        src = _l.get("ip", "")
+                        break
                 label = ""
-                for link in disc.local_links():
+                for link in links:
                     if link.get("gateway") == ip:
                         kind = link.get("kind") or ""
                         label = {"usb": "USB (RNDIS)", "wifi": "WiFi",
@@ -2537,23 +2570,26 @@ class _Handler(BaseHTTPRequestHandler):
             pass
 
         # Live up/down for each candidate, bound to its source when known.
-        for c in cands:
+        # Probed in parallel: sequentially this loop took ~25 s on a host with
+        # several dead candidates (1 s x 3 ports x 8 IPs).
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _probe(c):
             src = c.get("source") or ""
+            # Only probe candidates we own a link to; probing a common CPE IP
+            # with no owning interface hangs on the default route and made the
+            # whole list slow. Unowned candidates show as down (selectable).
+            if not src:
+                return False
             try:
-                from zlts20 import discover as disc
-                ports = disc.probe_ports(c["ip"], src, timeout=1.0) if src else None
-                if ports is not None:
-                    c["up"] = bool(ports.get("http") or ports.get("telnet_nologin")
-                                   or ports.get("telnet_stock") or ports.get("ssh")
-                                   or ports.get("adb"))
-                else:
-                    c["up"] = bool(shmod.probe_port(c["ip"], 80, timeout=1.0)
-                                   or shmod.probe_port(c["ip"], 4719, timeout=1.0)
-                                   or shmod.probe_port(c["ip"], 23, timeout=1.0))
+                return bool(shmod.probe_port(c["ip"], 80, timeout=0.5)
+                            or shmod.probe_port(c["ip"], 4719, timeout=0.5))
             except Exception:  # noqa: BLE001
-                c["up"] = bool(shmod.probe_port(c["ip"], 80, timeout=1.0)
-                               or shmod.probe_port(c["ip"], 4719, timeout=1.0)
-                               or shmod.probe_port(c["ip"], 23, timeout=1.0))
+                return False
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for c, up in zip(cands, ex.map(_probe, cands)):
+                c["up"] = bool(up)
         return cands
 
     def _device_host_get(self):
