@@ -44,10 +44,15 @@ HOST = os.environ.get("ZLT_HOST", "192.168.1.1")
 # MyExe VPN geometry (stack column 386, total stack height 311).
 WIN_W, WIN_H = 400, 311
 CLAY = "#fdfaf7"
-# Opacity of the white tint behind the page's gutters: 0 is fully clear,
-# 1 is solid white. The page adds a sheen on top (index.html, body), and the
-# two together leave the gutters about 80% see-through.
-GLASS_ALPHA = 0.12
+# The tint of the window glass behind the page's gutters, per theme, as
+# (red, green, blue, opacity): whitish in light mode, darkish in dark mode.
+# Opacity 0 is fully clear, 1 is solid. The page adds a faint sheen on top
+# (index.html, body).
+GLASS_TINT = {"light": (255, 255, 255, 0.22), "dark": (26, 30, 37, 0.42)}
+# Shared between the page's theme switch (Api.set_theme, an API thread) and
+# the window setup (_round_corners): the current theme, and a callable that
+# re-applies the glass once the window exists.
+_glass = {"theme": "light", "apply": None}
 
 
 def _signal_bars(rsrp: str) -> int:
@@ -127,8 +132,10 @@ class Api:
             pass
 
     def set_theme(self, name: str) -> None:
-        # The page owns the theme; nothing to persist yet.
-        _ = name
+        # The page owns the theme; the window glass follows it.
+        _glass["theme"] = "dark" if name == "dark" else "light"
+        if _glass["apply"]:
+            _glass["apply"]()
 
     def disclaimer(self) -> None:
         self._alert(
@@ -315,7 +322,7 @@ def _round_corners(window) -> None:
 
     The page leaves its gutters unpainted and the WebView2 background is
     transparent, so what shows there is the window's own surface. That surface
-    is a DWM accent: a white tint at GLASS_ALPHA over the desktop, so the
+    is a DWM accent: a tint from GLASS_TINT over the desktop, so the
     gutters are see-through but not fully clear. The window stays an ordinary
     (not layered, not colour-keyed) window, which is what keeps the mouse
     working: a colour key made every pixel click-through and killed dragging.
@@ -377,12 +384,12 @@ def _round_corners(window) -> None:
         except Exception:  # noqa: BLE001
             return False
 
-    # GradientColor is AABBGGRR: white at GLASS_ALPHA. Blur-behind rather
-    # than acrylic: acrylic makes dragging lag on Windows 11.
-    tint = (int(round(GLASS_ALPHA * 255)) << 24) | 0xFFFFFF
+    # Blur-behind rather than acrylic: acrylic makes dragging lag on
+    # Windows 11. DWM only blurs with "Transparency effects" on; with it off
+    # every blur mode comes out solid, so the plain tint is the only option.
     blur = blur_allowed()
     state = ACCENT_ENABLE_BLURBEHIND if blur else ACCENT_ENABLE_TRANSPARENTGRADIENT
-    accent = ACCENT_POLICY(state, 2, tint, 0)
+    accent = ACCENT_POLICY(state, 2, 0, 0)
     comp = COMPOSITION_ATTR(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p),
                             ctypes.sizeof(accent))
     margins = MARGINS(-1, -1, -1, -1)
@@ -409,6 +416,9 @@ def _round_corners(window) -> None:
 
     def apply(hwnd) -> bool:
         paint_black()
+        # GradientColor is AABBGGRR.
+        r, g, b, a = GLASS_TINT[_glass["theme"]]
+        accent.GradientColor = (int(round(a * 255)) << 24) | (b << 16) | (g << 8) | r
         if dwm is not None:
             try:
                 # Without the frame extended into the client area the
@@ -463,6 +473,7 @@ def _round_corners(window) -> None:
             for _ in range(6):
                 time.sleep(0.2)
                 apply(hwnd)
+            _glass["apply"] = lambda: apply(hwnd)
             _log("window glass set (hwnd %s, %s)" % (hwnd, "blur" if blur else "tint"))
             return
         time.sleep(0.15)
