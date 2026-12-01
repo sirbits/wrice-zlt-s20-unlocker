@@ -830,9 +830,12 @@ async function loadMethods(){try{var d=await (await fetch('/api/shell/methods'))
   var sel=document.getElementById('conn');
   var usbOpt=sel.querySelector('option[value="usb"]');if(usbOpt)usbOpt.disabled=!d.usb;
   var autoOpt=sel.querySelector('option[value="auto"]');
-  if(autoOpt&&d.recommended)autoOpt.textContent='Auto ('+d.recommended+(d.rtt!=null?', '+d.rtt+'ms':'')+')';
+  if(autoOpt){
+    if(d.recommended)autoOpt.textContent='Auto ('+d.recommended+(d.rtt!=null?', '+d.rtt+'ms':'')+')';
+    else autoOpt.textContent='Auto';}
   // reflect the detected link on the status line
   if(d.recommended&&sel.value==='auto')document.getElementById('st').innerHTML=' <span class=mut>link: '+d.recommended+'</span>';
+  else if(sel.value==='auto')document.getElementById('st').innerHTML='';
 }catch(e){}}
 loadMethods();userConnect();
 // land on the shell: focus the terminal on open and whenever the view returns
@@ -2200,12 +2203,12 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001
             usb = False
         link = self._link_type(host) if reachable else None
-        rec = link if reachable else ("usb" if usb else "wifi")
+        rec = link if reachable else ("usb" if usb else None)
         return {"ok": True, "reachable": bool(reachable), "rtt": rtt,
                 "usb": usb, "link": link, "recommended": rec}
 
     def _link_type(self, host):
-        """'lan' | 'wifi' | None - which local adapter reaches the device."""
+        """'usb' | 'wifi' | 'lan' | None - which local adapter reaches the device."""
         if os.name != "nt":
             return None
         try:
@@ -2225,6 +2228,9 @@ class _Handler(BaseHTTPRequestHandler):
             if not name:
                 return None
             low = name.lower()
+            if any(w in low for w in ("rndis", "remote ndis", "internet sharing",
+                                      "usb")):
+                return "usb"
             if any(w in low for w in ("wi-fi", "wifi", "wireless", "wlan")):
                 return "wifi"
             if any(w in low for w in ("ethernet", "lan", "local area")):
@@ -2448,30 +2454,64 @@ class _Handler(BaseHTTPRequestHandler):
         return fail
 
     def _device_candidates(self):
-        """Known/likely device IPs with a live check, for the device switcher.
+        """Auto-detect reachable units on every local link for the switcher.
 
-        Supports more than one unit at a time: each local link may carry its own
-        unit, and the switcher lists the current device plus any IPs the user has
-        targeted before. Every candidate is live-probed (port 80 / 4719 / 23),
-        so an IP only shows as up when it actually answers - no preset IP is
-        assumed reachable.
+        Wi-Fi, LAN and USB-RNDIS are equal citizens: enumerate each local
+        interface, probe its CPE gateway bound to that interface's own
+        address, and list every unit that answers. Saved/targeted IPs and
+        the current device are kept too. Nothing is assumed reachable - every
+        candidate is live-probed (port 80 / 4719 / 23).
         """
         cands, seen = [], set()
 
-        def add(ip, label):
+        def add(ip, label, source=""):
             ip = (ip or "").strip()
             if ip and ip not in seen:
                 seen.add(ip)
-                cands.append({"ip": ip, "label": label})
+                cands.append({"ip": ip, "label": label, "source": source})
 
         add(self.state.device_host, "current")
-        add("192.168.1.1", "WiFi / LAN")
+
+        # Auto-detect: one probe per local link, bound to its own interface.
+        try:
+            from zlts20 import discover as disc
+            for link in disc.local_links():
+                gw = (link.get("gateway") or "").strip()
+                src = (link.get("ip") or "").strip()
+                if not gw or gw == src:
+                    continue
+                ports = disc.probe_ports(gw, src, timeout=0.5)
+                if (ports.get("http") or ports.get("telnet_nologin")
+                        or ports.get("telnet_stock") or ports.get("ssh")
+                        or ports.get("adb")):
+                    kind = link.get("kind") or ""
+                    label = {"usb": "USB (RNDIS)", "wifi": "WiFi",
+                            "lan": "LAN"}.get(kind, kind or "link")
+                    add(gw, label, src)
+        except Exception:  # noqa: BLE001 - detection is best-effort
+            pass
+
         for ip in getattr(self.state, "device_hosts", []) or []:
             add(ip, "saved")
+
+        # Live up/down for each candidate, bound to its source when known.
         for c in cands:
-            c["up"] = bool(shmod.probe_port(c["ip"], 80, timeout=0.5)
-                           or shmod.probe_port(c["ip"], 4719, timeout=0.5)
-                           or shmod.probe_port(c["ip"], 23, timeout=0.5))
+            src = c.get("source") or ""
+            try:
+                from zlts20 import discover as disc
+                ports = disc.probe_ports(c["ip"], src, timeout=0.5) if src else None
+                if ports is not None:
+                    c["up"] = bool(ports.get("http") or ports.get("telnet_nologin")
+                                   or ports.get("telnet_stock") or ports.get("ssh")
+                                   or ports.get("adb"))
+                else:
+                    c["up"] = bool(shmod.probe_port(c["ip"], 80, timeout=0.5)
+                                   or shmod.probe_port(c["ip"], 4719, timeout=0.5)
+                                   or shmod.probe_port(c["ip"], 23, timeout=0.5))
+            except Exception:  # noqa: BLE001
+                c["up"] = bool(shmod.probe_port(c["ip"], 80, timeout=0.5)
+                               or shmod.probe_port(c["ip"], 4719, timeout=0.5)
+                               or shmod.probe_port(c["ip"], 23, timeout=0.5))
         return cands
 
     def _device_host_get(self):
