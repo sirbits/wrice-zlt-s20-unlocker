@@ -11,10 +11,9 @@
     --accent:#c15f3c; --accent2:#a84e2f; --accentdim:#f7e9e2;
     --ok:#2f9e6b; --warn:#b07d2b; --bad:#b84a3a;
 
-    /* Geometry. ONE radius: the window frame and everything inside it share
-       --rad, so the pane corners and the window corners match exactly (app.py
-       reads this value to size the Win32 region, so they cannot drift apart).
-       --gap is the transparent gutter between the frame edge and the panes. */
+    /* Geometry. ONE radius: 8px is the Windows 11 window corner, which DWM
+       applies to the frame, and the pane and every button inside use the
+       same value. --gap is the see-through gutter around them. */
     --rad:8px; --gap:6px;
     --rad-in:var(--rad);
 
@@ -26,7 +25,7 @@
     --chip:rgba(255,255,255,.88);
     --chip-2:rgba(255,255,255,.68);
     --rim:rgba(255,255,255,.98);
-    --edge:rgba(52,68,94,.22);
+    --edge:rgba(52,68,94,.22); --pane-border:rgba(52,68,94,.26);
     --glint:#fff;
     --shadow:0 18px 38px rgba(32,46,70,.20);
     --shadow-sm:0 5px 14px rgba(32,46,70,.12);
@@ -41,6 +40,7 @@
     --glass:rgba(255,255,255,.10); --glass-2:rgba(255,255,255,.04);
     --chip:rgba(255,255,255,.13); --chip-2:rgba(255,255,255,.06);
     --rim:rgba(255,255,255,.22); --edge:rgba(0,0,0,.50);
+    --pane-border:rgba(255,255,255,.16);
     --glint:rgba(255,255,255,.30);
     --shadow:0 18px 36px rgba(0,0,0,.50);
     --shadow-sm:0 4px 12px rgba(0,0,0,.32);
@@ -62,28 +62,17 @@
   }
   :root[data-theme="dark"] body{background:transparent}
 
-  /* The window frame: only an outline. It traces the window's rounded edge
-     and paints nothing inside, so the margin around the main pane, the gap
-     beside it and the gaps around the buttons all stay see-through. No outer
-     shadows anywhere on this layer or on the panes: a shadow over the keyed
-     surface is no longer the key colour, so it would show as an opaque halo. */
-  .back{
-    position:fixed; inset:0; z-index:0; pointer-events:none;
-    background:transparent;
-    border:1px solid rgba(52,68,94,.55);
-    border-radius:var(--rad);
-  }
-  :root[data-theme="dark"] .back{border-color:rgba(255,255,255,.40)}
+  /* The window's own outline and round corners are drawn by Windows (see
+     app.py), so the page paints no frame of its own: a second outline here
+     is what made the edge look doubled. Each pane gets exactly ONE border
+     and no ring shadows, for the same reason. */
 
   /* ---- left: main display column ---- */
   .main{
     position:relative; z-index:1; isolation:isolate;
     background:#ffffff;
-    border:1px solid var(--rim); border-radius:var(--rad-in);
-    /* lit top edge, shaded bottom inside, crisp outer hairline, deep lift */
-    box-shadow:inset 0 1px 0 var(--glint),inset 0 -20px 34px -22px rgba(96,120,156,.20),
-               inset 0 0 0 1px rgba(255,255,255,.55),
-               0 0 0 1px var(--edge);
+    border:1px solid var(--pane-border); border-radius:var(--rad-in);
+    box-shadow:inset 0 -20px 34px -22px rgba(96,120,156,.20);
     display:flex; flex-direction:column; overflow:hidden;
   }
   /* specular streak: the one highlight that makes a pane read as glass */
@@ -99,12 +88,6 @@
     background:linear-gradient(122deg,rgba(255,255,255,.22) 0%,
                rgba(255,255,255,.06) 18%,rgba(255,255,255,0) 36%);
     opacity:.7;
-  }
-  /* one crisp glint along the top edge - no broad sheen */
-  .main::before{
-    content:""; position:absolute; top:0; left:10px; right:10px; height:1px;
-    z-index:2; pointer-events:none;
-    background:linear-gradient(90deg,transparent,var(--glint) 20%,var(--glint) 80%,transparent);
   }
   .hdr{
     position:relative; z-index:1;
@@ -160,11 +143,10 @@
         justify-content:space-between; gap:var(--gap)}
   .btn{
     flex:none; height:34px; border-radius:var(--rad-in); cursor:pointer;
-    border:1px solid var(--rim);
+    border:1px solid var(--pane-border);
     background:#ffffff;
     color:var(--muted);
-    box-shadow:inset 0 1px 0 var(--glint),inset 0 -8px 12px -10px rgba(96,120,156,.28),
-               0 0 0 1px var(--edge);
+    box-shadow:inset 0 -8px 12px -10px rgba(96,120,156,.28);
     display:grid; place-items:center;
     transition:background .14s,color .14s,border-color .14s,
                box-shadow .14s,transform .08s;
@@ -173,7 +155,6 @@
   .btn:hover{
     background:linear-gradient(160deg,#fff,rgba(255,255,255,.86));
     color:var(--accent2); border-color:rgba(193,95,60,.40);
-    box-shadow:inset 0 1px 0 #fff,0 0 0 1px rgba(193,95,60,.26);
     transform:translateY(-1px);
   }
   :root[data-theme="dark"] .btn:hover{
@@ -181,12 +162,11 @@
     border-color:rgba(193,95,60,.50); color:#f0b79c;
   }
   .btn:active{transform:translateY(0) scale(.97);
-    box-shadow:inset 0 2px 6px rgba(30,40,60,.18),0 0 0 1px var(--edge)}
+    box-shadow:inset 0 2px 6px rgba(30,40,60,.18)}
   .btn:disabled{opacity:.45; cursor:default; transform:none}
   .btn.close:hover{
     background:linear-gradient(160deg,#fff,#fdeeea);
     color:var(--bad); border-color:rgba(184,74,58,.50);
-    box-shadow:inset 0 1px 0 #fff,0 0 0 1px rgba(184,74,58,.26);
   }
 
   /* ---- login overlay (shown when auto-login fails) ---- */
@@ -237,7 +217,6 @@
 </style>
 </head>
 <body>
-  <div class="back"></div>
   <section class="main pywebview-drag-region" id="drag" style="position:relative">
     <div class="hdr">
       <span class="logo">w<b>rice</b></span>
