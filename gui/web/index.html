@@ -256,7 +256,9 @@
       <p>This router did not accept the default password. Enter the admin
          password to unlock firmware, APN and TR-069.</p>
       <div class="f">
-        <input id="pw" type="password" placeholder="admin password"
+        <input id="un" placeholder="admin" value="admin"
+               autocomplete="off" spellcheck="false" style="max-width:92px">
+        <input id="pw" type="password" placeholder="password"
                autocomplete="off" spellcheck="false">
         <button class="go" id="go" onclick="doLogin()">Sign in</button>
       </div>
@@ -349,13 +351,14 @@
   }
   async function doLogin(){
     var a = window.pywebview && window.pywebview.api;
-    var pw = document.getElementById("pw"),
+    var un = document.getElementById("un"),
+        pw = document.getElementById("pw"),
         go = document.getElementById("go"),
         err = document.getElementById("err");
     if (!a || !a.set_password) return;
     err.textContent = ""; go.disabled = true; go.textContent = "...";
     try{
-      var r = await a.set_password(pw.value);
+      var r = await a.set_password(pw.value, un.value || "admin");
       if (r && r.ok){ pw.value = ""; document.getElementById("login").classList.remove("show"); refresh(); }
       else { err.textContent = (r && r.error) ? r.error : "login failed"; }
     }catch(e){ err.textContent = "login error"; }

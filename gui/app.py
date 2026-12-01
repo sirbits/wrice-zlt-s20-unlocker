@@ -79,6 +79,7 @@ class Api:
         # Persistent device session so a login survives between snapshots.
         self._client: "ZltClient | None" = None
         self._pw: "str | None" = None          # working password, once found
+        self._user: str = "admin"                # working username
         self._encode = True                    # PASSWORD_ENCODE (from config.js)
         self._tried_default = False            # default 'admin' attempted once
         self._locked = False                   # router reports login lockout
@@ -96,14 +97,14 @@ class Api:
             self._client = ZltClient(HOST, timeout=6.0)
         return self._client
 
-    def _try_login(self, client: "ZltClient", pw: str) -> str:
+    def _try_login(self, client: "ZltClient", pw: str, username: str = "admin") -> str:
         """Attempt one login. Returns 'ok' | 'bad' | 'locked'.
 
         Lockout-safe: the caller gates how often this runs. A LockoutError
         latches self._locked so nothing tries again this session.
         """
         try:
-            client.login(pw, encode=self._encode)
+            client.login(pw, username=username, encode=self._encode)
             self._pw = pw
             return "ok"
         except LockoutError:
@@ -197,13 +198,13 @@ class Api:
         if self._server is None:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             from server import MgmtServer  # noqa: E402
-            self._server = MgmtServer(HOST, self._pw)
+            self._server = MgmtServer(HOST, self._pw, username=getattr(self, "_user", "admin"))
             self._server.start()
         return self._server.url
 
     # -- data --------------------------------------------------------------
 
-    def set_password(self, pw: str) -> dict:
+    def set_password(self, pw: str, username: str = "admin") -> dict:
         """User-supplied admin password from the login box. One attempt.
 
         Each call is a deliberate user action, so it spends one of the five
@@ -214,6 +215,8 @@ class Api:
                 return {"ok": False, "locked": True, "error": "locked out"}
             if not pw:
                 return {"ok": False, "locked": False, "error": "empty"}
+            username = (username or "admin").strip() or "admin"
+            self._user = username
             client = self._ensure_client()
             # Make sure the encode flag is known before hashing the password.
             try:
@@ -221,7 +224,7 @@ class Api:
                 self._encode = True if enc is None else bool(enc)
             except Exception:  # noqa: BLE001
                 self._encode = True
-            r = self._try_login(client, pw)
+            r = self._try_login(client, pw, username)
             return {
                 "ok": r == "ok",
                 "locked": r == "locked",
@@ -267,10 +270,10 @@ class Api:
 
                 if not c.logged_in and not self._locked:
                     if self._pw:
-                        self._try_login(c, self._pw)
+                        self._try_login(c, self._pw, self._user)
                     elif not self._tried_default:
                         self._tried_default = True
-                        self._try_login(c, "admin")
+                        self._try_login(c, "admin", "admin")
 
                 info = devices.identify(c, web)
                 ti = devices.true_identity(info)

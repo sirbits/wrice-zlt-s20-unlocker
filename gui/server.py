@@ -107,6 +107,7 @@ class _State:
     def __init__(self, device_host: str, password: Optional[str]):
         self.device_host = device_host
         self.device_hosts = [device_host]
+        self.username = "admin"
         self.password = password
         self.lock = threading.Lock()
         self.shell = None                  # the one device shell, shared
@@ -122,7 +123,7 @@ class _State:
         c = ZltClient(self.device_host, timeout=6.0)
         if self.password is not None:
             try:
-                c.login(self.password)
+                c.login(self.password, username=self.username)
             except Exception:  # noqa: BLE001
                 pass
         return c
@@ -151,8 +152,9 @@ class _State:
             wc = devices.read_web_config(c)
             enc = True if wc.password_encode in (None, True) else wc.password_encode
             pw = self.password if self.password is not None else "admin"
+            un = self.username
             try:
-                c.login(pw, encode=enc)
+                c.login(pw, username=un, encode=enc)
             except Exception as e:  # noqa: BLE001
                 self._authed, self._auth_at, self._auth_err = None, time.time(), str(e)
                 raise
@@ -440,6 +442,14 @@ _DEVICE = r"""<div class="wrap">
 <button onclick="devEnter()">Enter shell (no upload)</button><span id="discst" class="hint"></span></div>
 <div id="discsum" class="hint" style="margin-top:8px">Finds the unit at any IP on your LAN / Wi-Fi / USB, then reports its transport, nv tool, firmware and lock state. "Enter shell" starts a daemon the firmware already ships (native dropbear / telnetd / adbd) and reboots once to start it; nothing is uploaded.</div></div>
 
+<div class="card"><h3>Router login</h3>
+<div class="fgrid c2">
+<div class="field"><label>Username</label><input id="login_user" placeholder="admin" value="admin"></div>
+<div class="field"><label>Password</label><input id="login_pass" type="password" placeholder="router admin password" autocomplete="off"></div></div>
+<div class="row" style="margin-top:12px"><button class="pri" onclick="doDevLogin()">Sign in</button>
+<button onclick="doDevReset()">Reset lockout</button><span id="login_st" class="hint"></span></div>
+<div class="hint" style="margin-top:8px">Sets the password used for firmware / APN / TR-069 / shell. Leave the desktop app empty and sign in here instead.</div></div>
+
 <div class="card pad0" style="padding:0">
 <table id="stat" data-keep><tr><td class="hint" style="padding:16px">Press Refresh to read the device.</td></tr></table></div>
 
@@ -558,6 +568,14 @@ async function devEnter(){var s=document.getElementById('discst');
   var d=await post('/api/shell/enter',{});
   if(d.ok)s.innerHTML=' <span class=ok>'+d.transport+' shell ready'+(d.bootstrapped?' (native daemon started, rebooted)':'')+'</span>';
   else s.innerHTML=' <span class=bad>'+((d.error||'failed')+'').replace(/</g,'&lt;')+'</span>';}
+async function doDevLogin(){var st=document.getElementById('login_st');st.textContent=' signing in...';
+  try{var r=await (await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({username:(document.getElementById('login_user').value||'admin'),password:document.getElementById('login_pass').value})})).json();
+    if(r&&r.ok){st.innerHTML=' <span class=ok>signed in</span>';document.getElementById('login_pass').value='';loadStatus();}
+    else st.innerHTML=' <span class=bad>'+( (r&&r.error) || 'login failed' )+'</span>';}catch(e){st.innerHTML=' <span class=bad>error</span>';}}
+async function doDevReset(){var st=document.getElementById('login_st');st.textContent=' resetting...';
+  try{var r=await (await fetch('/api/login/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
+    st.innerHTML=r&&r.ok?' <span class=ok>lockout cleared</span>':' <span class=bad>'+( (r&&r.error)||'failed')+'</span>';}catch(e){st.innerHTML=' <span class=bad>error</span>';}}
 loadStatus();loadBands();
 </script>"""
 
@@ -1668,6 +1686,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._recv_upload(p[len("/upload/"):])
         b = self._body()
         if p == "/api/login":
+            self.state.username = (b.get("username", "") or "admin").strip() or "admin"
             self.state.password = b.get("password", "") or ""
             # a new password means a new (single) attempt is allowed
             self.state._authed, self.state._auth_at = None, 0.0
@@ -2898,8 +2917,9 @@ class _ExclusiveServer(ThreadingHTTPServer):
 
 
 class MgmtServer:
-    def __init__(self, device_host, password, port=8720):
+    def __init__(self, device_host, password, port=8720, username: str = "admin"):
         self.state = _State(device_host, password)
+        self.state.username = username or "admin"
         self.port = port
         self._httpd = None
         self._lan_httpd = None
