@@ -15,9 +15,21 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _log(msg: str) -> None:
+    """Append one line to gui/.cache/app.log, so a silent failure can be seen."""
+    try:
+        d = Path(__file__).resolve().parent / ".cache"
+        d.mkdir(parents=True, exist_ok=True)
+        with open(d / "app.log", "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+    except Exception:  # noqa: BLE001
+        pass
 sys.path.insert(0, str(ROOT / "src"))
 
 import webview  # noqa: E402
@@ -306,7 +318,11 @@ def _round_corners(window) -> None:
     import time
 
     DWMWA_WINDOW_CORNER_PREFERENCE = 33
-    DWMWCP_ROUND = 2
+    # We clip the shape ourselves, so DWM must not add its own ~8px rounding
+    # on top: on top-level windows DWM paints its material across the whole
+    # rectangle, which is why a rounded region looked square while acrylic
+    # was on.
+    DWMWCP_DONOTROUND = 1
     try:
         dwm = ctypes.WinDLL("dwmapi")
     except Exception:
@@ -318,7 +334,7 @@ def _round_corners(window) -> None:
 
     user32 = ctypes.windll.user32
     gdi32 = ctypes.windll.gdi32
-    pref = ctypes.c_int(DWMWCP_ROUND)
+    pref = ctypes.c_int(DWMWCP_DONOTROUND)
 
     # Acrylic composition. pywebview makes the WebView2 background transparent,
     # but that alone shows nothing: the window still paints its own surface. The
@@ -338,20 +354,22 @@ def _round_corners(window) -> None:
         _fields_ = [("cLeftWidth", ctypes.c_int), ("cRightWidth", ctypes.c_int),
                     ("cTopHeight", ctypes.c_int), ("cBottomHeight", ctypes.c_int)]
 
-    ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
-    accent = ACCENT_POLICY(ACCENT_ENABLE_ACRYLICBLURBEHIND, 2, 0x66F2F4F8, 0)
+    ACCENT_DISABLED = 0
+    accent = ACCENT_POLICY(ACCENT_DISABLED, 0, 0, 0)
     comp = COMPOSITION_ATTR(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p),
                             ctypes.sizeof(accent))
 
     margins = MARGINS(-1, -1, -1, -1)
 
     def acrylic(hwnd):
-        """Mark the client area as glass, then paint acrylic behind it.
+        """Mark the client area as glass, with NO accent material on it.
 
-        Extending the frame into the client area is what makes Windows treat
-        the window's surface as glass; without it a transparent WebView2 has
-        nothing to composite against and the window paints black. The accent
-        policy then supplies the blur.
+        Extending the frame into the client area is what lets the transparent
+        WebView2 composite against the desktop; without it the window paints
+        black. The accent material itself is deliberately not enabled: Windows
+        paints it across the whole window rectangle, so it ignores the rounded
+        region and the corners come out square. ACCENT_DISABLED keeps the glass
+        surface (see-through) while letting the region define the shape.
         """
         if dwm is not None:
             try:
@@ -386,27 +404,80 @@ def _round_corners(window) -> None:
             user32.GetWindowRect(hwnd, ctypes.byref(r))
             w, h = r.right - r.left, r.bottom - r.top
             if w > 0 and h > 0:
-                # 16 CSS px is --rad in index.html; keep the two in step
-                # so an inner corner can never be rounder than the window.
-                rad = max(8, round(16 * w / max(1, WIN_W)))
+                # 12 CSS px is --rad in index.html, kept in step so an inner
+                # corner can never be rounder than the window. The region is in
+                # physical pixels, so scale by the window DPI, not by width.
+                dpi = 96
+                try:
+                    dpi = int(user32.GetDpiForWindow(hwnd)) or 96
+                except Exception:  # noqa: BLE001
+                    pass
+                rad = max(8, round(12 * dpi / 96.0))
                 rgn = gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, rad * 2, rad * 2)
                 user32.SetWindowRgn(hwnd, rgn, True)
+                # A region only takes effect on the next frame change; without
+                # this the window keeps painting its old square shape.
+                user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+                                    SWP_FRAMECHANGED | SWP_NOMOVE
+                                    | SWP_NOSIZE | SWP_NOZORDER)
         except Exception:
             pass
 
-    for _ in range(60):
+    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER = 0x20, 0x2, 0x1, 0x4
+    WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    pid = os.getpid()
+
+    def find_hwnd() -> int:
+        """This process's visible top-level window, sized like the app.
+
+        window.native.Handle is the direct route, but it is backend-specific
+        and raises on some pywebview builds - and a silent exception there is
+        exactly how the window stayed square. Enumerating is dependency-free.
+        """
+        found = []
+
+        def cb(hwnd, _lparam):
+            owner = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if owner.value == pid and user32.IsWindowVisible(hwnd):
+                r = RECT()
+                user32.GetWindowRect(hwnd, ctypes.byref(r))
+                if ((r.right - r.left) >= WIN_W - 4
+                        and (r.bottom - r.top) >= WIN_H - 4):
+                    found.append(int(hwnd))
+                    return False
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(cb), 0)
+        return found[0] if found else 0
+
+    def has_region(hwnd) -> bool:
+        chk = gdi32.CreateRectRgn(0, 0, 0, 0)
         try:
-            hwnd = int(window.native.Handle)
-        except Exception:
-            hwnd = 0
+            return user32.GetWindowRgn(hwnd, chk) != 0
+        finally:
+            gdi32.DeleteObject(chk)
+
+    deadline = time.time() + 15.0
+    hwnd = 0
+    while time.time() < deadline:
+        if not hwnd:
+            try:
+                hwnd = int(window.native.Handle)
+            except Exception:  # noqa: BLE001
+                hwnd = find_hwnd()
         if hwnd:
-            # re-apply a few times: the region must be set AFTER WebView2 lays
-            # out, or it gets reset to a square.
-            for _ in range(8):
-                apply(hwnd)
-                time.sleep(0.25)
-            return
-        time.sleep(0.1)
+            apply(hwnd)
+            if has_region(hwnd):
+                # WebView2 lays out after the first paint and can reset the
+                # region, so keep re-applying for a moment.
+                for _ in range(6):
+                    time.sleep(0.2)
+                    apply(hwnd)
+                _log("window region set (hwnd %s)" % hwnd)
+                return
+        time.sleep(0.15)
+    _log("window region NOT set (hwnd %s)" % hwnd)
 
 
 def main() -> int:
