@@ -45,10 +45,13 @@ HOST = os.environ.get("ZLT_HOST", "192.168.1.1")
 WIN_W, WIN_H = 400, 311
 CLAY = "#fdfaf7"
 # The tint of the window glass behind the page's gutters, per theme, as
-# (red, green, blue, opacity): whitish in light mode, darkish in dark mode.
-# Opacity 0 is fully clear, 1 is solid. The page adds a faint sheen on top
-# (index.html, body).
-GLASS_TINT = {"light": (255, 255, 255, 0.22), "dark": (26, 30, 37, 0.42)}
+# (red, green, blue, opacity without blur, opacity with blur). Opacity 0 is
+# fully clear, 1 is solid. Without blur the desktop shows through sharp, so
+# the tint is strong enough to read as a frosted frame and keep icons and
+# text behind it from cluttering the window; with blur doing that job the
+# tint can be lighter. The page adds a faint sheen on top (index.html, body).
+GLASS_TINT = {"light": (246, 248, 251, 0.60, 0.40),
+              "dark": (21, 25, 31, 0.64, 0.46)}
 # Shared between the page's theme switch (Api.set_theme, an API thread) and
 # the window setup (_round_corners): the current theme, and a callable that
 # re-applies the glass once the window exists.
@@ -417,7 +420,8 @@ def _round_corners(window) -> None:
     def apply(hwnd) -> bool:
         paint_black()
         # GradientColor is AABBGGRR.
-        r, g, b, a = GLASS_TINT[_glass["theme"]]
+        r, g, b, plain, blurred = GLASS_TINT[_glass["theme"]]
+        a = blurred if blur else plain
         accent.GradientColor = (int(round(a * 255)) << 24) | (b << 16) | (g << 8) | r
         if dwm is not None:
             try:
