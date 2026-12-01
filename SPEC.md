@@ -178,6 +178,15 @@ Status: [x]=done+in repo, [~]=partial, [ ]=pending.
   (one nv show instead of three). Offline-tested with a box1-style store and a
   box2-style store (orange flag present).
 
+- [x] Files: UPLOAD from Windows to any device path (was download-only).
+  Browser PUTs the raw bytes to /local/<name> (no base64, capped at 64 MB),
+  then /api/fs/push gives the device a URL it fetches with its own busybox
+  wget, so nothing extra is needed on the unit and it works on every build.
+  The size is read back with `wc -c` and compared, so a truncated transfer is
+  reported rather than "done"; the staged copy is removed afterwards, and names
+  are %-decoded so spaces survive. Files page gains an Upload card (file,
+  target folder, optional rename) and refreshes the listing at the target.
+
 - Process: spec-driven, token-lean; every new request recorded here before coding.
 
 ## Rules

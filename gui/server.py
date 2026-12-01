@@ -35,6 +35,7 @@ from zlts20.client import ZltClient
 from zlts20 import shell as shmod
 from zlts20 import acs as acsmod
 
+MAX_UPLOAD = 64 * 1024 * 1024   # a staged upload is buffered in memory
 HOST_BIND = "127.0.0.1"
 PUSH_DIR = Path(__file__).resolve().parent / "push-files"
 RECV_DIR = PUSH_DIR / "received"  # files the device uploads to us land here
@@ -573,12 +574,43 @@ _FILES = r"""<div class="wrap">
 <button class="pri" onclick="go()">Go</button>
 </div>
 <div id="fst" class="sub" style="margin:0 0 8px">loading...</div>
-<div class="scroll" style="max-height:62vh"><table id="tbl" data-keep style="width:100%;border-collapse:collapse"><tbody></tbody></table></div>
+<div class="scroll" style="max-height:52vh"><table id="tbl" data-keep style="width:100%;border-collapse:collapse"><tbody></tbody></table></div>
+</div>
+
+<div class="card">
+<div class="cardhead"><h3 style="margin:0">Upload to the router</h3><span class="hint">from this PC</span></div>
+<div class="fgrid c3">
+<div class="field"><label>File</label><input id="upfile" type="file"></div>
+<div class="field"><label>Target folder</label><input id="updir" value="/tmp" placeholder="/tmp" style="font-family:var(--mono)"></div>
+<div class="field"><label>Save as (optional)</label><input id="upas" placeholder="keep the file name"></div>
+</div>
+<div class="row" style="margin-top:12px"><button class="pri" onclick="uploadFile()">Upload to router</button><span id="upst" class="hint"></span></div>
+<div class="hint" style="margin-top:8px">The device fetches the file from this app with its own <code>wget</code>, so nothing extra is needed on the router, and the size is read back to confirm it arrived whole. The folder must already exist (e.g. <code>/tmp</code>, <code>/mnt/userdata</code>).</div>
 </div>
 </div>
 <script>
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
 var CUR='/';
+async function uploadFile(){
+  var inp=document.getElementById('upfile'),st=document.getElementById('upst');
+  var f=inp.files&&inp.files[0];
+  if(!f){st.innerHTML='<span class=bad>choose a file first</span>';return;}
+  var dir=(document.getElementById('updir').value||CUR||'/').trim();
+  var as=(document.getElementById('upas').value||'').trim();
+  if(dir.charAt(0)!=='/'){st.innerHTML='<span class=bad>target folder must start with /</span>';return;}
+  st.innerHTML='<span class=mut>sending '+esc(f.name)+' ('+fmtSize(String(f.size))+') ...</span>';
+  var r;
+  try{r=await fetch('/local/'+encodeURIComponent(f.name),{method:'PUT',
+    headers:{'Content-Type':'application/octet-stream'},body:f});}
+  catch(e){st.innerHTML='<span class=bad>local send failed: '+esc(e)+'</span>';return;}
+  if(!r.ok){st.innerHTML='<span class=bad>local stage refused ('+r.status+')</span>';return;}
+  st.innerHTML='<span class=mut>device is fetching it ...</span>';
+  var d=await post('/api/fs/push',{name:f.name,dir:dir,as:as});
+  if(!d.ok){st.innerHTML='<span class=bad>'+esc(d.error||'upload failed')+(d.out?(' - '+esc(d.out)):'')+'</span>';load(dir);return;}
+  if(d.verified)st.innerHTML='<span class=ok>saved to '+esc(d.remote)+' ('+fmtSize(String(d.device_size))+' verified)</span>';
+  else st.innerHTML='<span class=bad>saved to '+esc(d.remote)+' but size differs (device '+(d.device_size==null?'unknown':d.device_size)+' vs local '+d.local_size+')</span>';
+  load(dir);
+}
 function esc(s){return (s+'').replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function parent(p){p=(p||'/').replace(/\/+$/,'');var i=p.lastIndexOf('/');return i<=0?'/':p.slice(0,i);}
 function fmtSize(s){var n=parseInt(s,10);if(isNaN(n))return '';if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' K';return (n/1048576).toFixed(1)+' M';}
@@ -1454,7 +1486,8 @@ class _Handler(BaseHTTPRequestHandler):
                 pass
 
     def _serve_push_file(self, name):
-        safe = os.path.basename(name)
+        from urllib.parse import unquote
+        safe = os.path.basename(unquote(name))
         fp = PUSH_DIR / safe
         if not safe or not fp.is_file():
             return self._send(404, b"no such file")
@@ -1470,8 +1503,16 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(404, b"not found")
 
     def _recv_local(self, name):
-        safe = os.path.basename(name) or "file.bin"
+        """Stage a file the user picked on this PC, byte for byte (no base64).
+
+        The browser PUTs the raw body here; /api/fs/push then hands the device
+        a URL to fetch it from. Names are %-decoded so spaces survive.
+        """
+        from urllib.parse import unquote
+        safe = os.path.basename(unquote(name)) or "file.bin"
         n = int(self.headers.get("Content-Length", 0) or 0)
+        if n > MAX_UPLOAD:
+            return self._send(413, b"file too large")
         data = self.rfile.read(n) if n else b""
         try:
             PUSH_DIR.mkdir(parents=True, exist_ok=True)
@@ -1516,6 +1557,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._shell_enter(b))
         elif p == "/api/fs/list":
             self._json(self._fs_list(b))
+        elif p == "/api/fs/push":
+            self._json(self._fs_push(b))
         elif p == "/api/fs/pull":
             self._json(self._fs_pull(b))
         elif p == "/api/unlock/status":
@@ -2305,6 +2348,58 @@ class _Handler(BaseHTTPRequestHandler):
                 if sh:
                     sh.close()
             except Exception:  # noqa: BLE001
+                pass
+
+    def _fs_push(self, b):
+        """Upload a staged PC file to an absolute path on the device.
+
+        Two steps by design: the browser PUTs the bytes to /local/<name> (raw,
+        no base64), then the device fetches them with its own busybox wget from
+        our /files/<name>. That needs nothing extra on the unit - the stock
+        busybox has no base64/httpd - and works on every family build. The size
+        is read back from the device afterwards, so a truncated transfer is
+        reported instead of silently "done".
+        """
+        import posixpath
+        from urllib.parse import unquote
+        name = os.path.basename(unquote((b.get("name") or "").strip()))
+        if not name or not (PUSH_DIR / name).is_file():
+            return {"ok": False, "error": "the upload did not reach the app (retry)"}
+        folder = (b.get("dir") or "/").strip() or "/"
+        if not folder.startswith("/"):
+            return {"ok": False, "error": "target folder must be an absolute path"}
+        save_as = os.path.basename((b.get("as") or "").strip()) or name
+        remote_path = posixpath.normpath(posixpath.join(folder, save_as))
+        local_size = (PUSH_DIR / name).stat().st_size
+        sh = None
+        try:
+            from zlts20 import onbox
+            sh = self._open_root_telnet()
+            from urllib.parse import quote
+            url = "http://%s/files/%s" % (self._file_base(), quote(name))
+            res = onbox.push_file(sh, url, remote_path)
+            device_size = None
+            if res.get("ok"):
+                raw = sh.exec("wc -c < '%s' 2>/dev/null" % remote_path, settle=0.8)
+                digits = re.findall(r"\d+", raw.replace("\r", ""))
+                if digits:
+                    device_size = int(digits[-1])
+            verified = bool(res.get("ok")) and device_size == local_size
+            return {"ok": bool(res.get("ok")), "verified": verified,
+                    "remote": remote_path, "local_size": local_size,
+                    "device_size": device_size,
+                    "listing": res.get("listing", ""), "out": res.get("out", "")}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+        finally:
+            try:
+                if sh:
+                    sh.close()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                (PUSH_DIR / name).unlink(missing_ok=True)   # staged copy is done
+            except OSError:
                 pass
 
     def _fs_pull(self, b):
