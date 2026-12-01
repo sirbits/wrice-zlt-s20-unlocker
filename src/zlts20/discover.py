@@ -20,8 +20,11 @@ unlock password is read from its own nv - never hardcoded.
 """
 from __future__ import annotations
 
+import os
 import re
 import socket
+import subprocess
+import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
@@ -34,8 +37,9 @@ PROBE_PORTS = {
 }
 
 # Credentials to try on a login telnet, best-first (no-login, then known defaults).
-CREDS: List[Tuple[str, str]] = [("", ""), ("admin", "admin"), ("root", "root"),
-                                ("admin", ""), ("root", "")]
+# Each failing credential costs a full handshake (~6 s on a login prompt), so
+# keep this short: no-login first, then the two known defaults.
+CREDS: List[Tuple[str, str]] = [("", ""), ("admin", "admin"), ("root", "root")]
 
 NV_CANDIDATES = ["nv", "cfg", "/bin/nv", "/sbin/nv", "/usr/bin/nv"]
 
@@ -45,7 +49,7 @@ _LOCK_KEY_RE = re.compile(
     r"(?:^|_)(lock|simlock|netlock)|plmn_unlock|unlock_plmn|lock_plmn|lock_sim"
     r"|lock_net|lock_imsi", re.I)
 # Names that are clearly NOT a lock toggle even though they match loosely.
-_LOCK_KEY_SKIP = re.compile(r"cellid|keypad|phone_keypad|band|pwd|psk|times|list"
+_LOCK_KEY_SKIP = re.compile(r"cellid|keypad|phone_keypad|band|pwd|psk|times"
                             r"|private_mark|smsnum|activation|wait|count|state_",
                             re.I)
 # Keys that genuinely represent an engaged lock (used to decide `locked`).
@@ -97,32 +101,170 @@ def _local_ipv4s() -> List[str]:
         return []
 
 
-def candidate_hosts() -> List[str]:
-    """Likely device IPs regardless of what the engineer set: the gateway of
-    each interface we have an address on (CPE is typically .1 of our subnet),
-    then common CPE IPs. Works for LAN, Wi-Fi and USB-RNDIS alike."""
+# -- links: Wi-Fi / LAN / USB-RNDIS, all equal -----------------------------
+#
+# The unit can be reached over Wi-Fi, LAN or the USB-RNDIS adapter, and an end
+# user may have any one of them (or several at once - two units, two links).
+# So nothing here prefers a link: we enumerate every local interface, probe the
+# .1 of its /24, and BIND each probe to that interface's own address. The bind
+# is what keeps two units that both answer on 192.168.1.1 apart.
+#
+# Note (not a restriction): a USB-RNDIS link is usually device-only, i.e. no
+# internet, so pulling traffic onto it can interrupt the PC's connectivity.
+# profile() merely notes that; the choice of link stays with the user.
+
+_RNDIS_NAME_RE = re.compile(r"rndis|remote ndis|ndis based|internet sharing"
+                            r"|(?:usb|zte|zlt).*(?:eth|net|rndis)", re.I)
+_WIFI_NAME_RE = re.compile(r"wi-?fi|wireless|wlan|802\.11", re.I)
+_LAN_NAME_RE = re.compile(r"ethernet|local area|\blan\b", re.I)
+
+
+def subnet_gateway(ip: str) -> str:
+    """The .1 of `ip`'s /24 - the CPE address on a point-to-point CPE link."""
+    parts = (ip or "").split(".")
+    return "%s.%s.%s.1" % tuple(parts[:3]) if len(parts) == 4 else ""
+
+
+def same_subnet(a: str, b: str) -> bool:
+    return bool(a and b) and a.split(".")[:3] == b.split(".")[:3]
+
+
+def link_kind(name: str) -> str:
+    """'usb' | 'wifi' | 'lan' | '' from an adapter name (best effort)."""
+    if _RNDIS_NAME_RE.search(name or ""):
+        return "usb"
+    if _WIFI_NAME_RE.search(name or ""):
+        return "wifi"
+    if _LAN_NAME_RE.search(name or ""):
+        return "lan"
+    return ""
+
+
+def _parse_netsh_addresses(text: str) -> List[Tuple[str, str]]:
+    """(adapter name, IPv4) pairs from `netsh interface ip show addresses`.
+
+    Pure so link enumeration can be unit-tested without a device.
+    """
+    out: List[Tuple[str, str]] = []
+    name = ""
+    for line in text.splitlines():
+        if "Configuration for interface" in line:
+            parts = line.split('"')
+            name = parts[1] if len(parts) > 1 else line.strip()
+            continue
+        m = re.search(r"IP Address:\s*(\d{1,3}(?:\.\d{1,3}){3})", line)
+        if m and name:
+            out.append((name, m.group(1)))
+    return out
+
+
+def local_links() -> List[Dict[str, str]]:
+    """Every local interface that could reach a unit: {ip, gateway, name, kind}.
+
+    Windows (the app's target) lists adapters by name via netsh, so the kind is
+    known; elsewhere `ip -o -4 addr` gives the name, and a plain address list is
+    the last resort. All three kinds are returned - there is no preferred link.
+    """
+    pairs: List[Tuple[str, str]] = []
+    if os.name == "nt":
+        try:
+            txt = subprocess.run(["netsh", "interface", "ip", "show", "addresses"],
+                                 capture_output=True, text=True, timeout=5).stdout
+            pairs = _parse_netsh_addresses(txt)
+        except Exception:  # noqa: BLE001
+            pairs = []
+    else:
+        try:
+            txt = subprocess.run(["ip", "-o", "-4", "addr", "show"],
+                                 capture_output=True, text=True, timeout=5).stdout
+        except Exception:  # noqa: BLE001
+            txt = ""
+        for line in txt.splitlines():
+            p = line.split()
+            if len(p) >= 4 and p[2] == "inet":
+                pairs.append((p[1], p[3].split("/")[0]))
+
+    out: List[Dict[str, str]] = []
+    seen = set()
+    for name, ip in pairs:
+        if not ip or ip in seen or ip.startswith(("127.", "169.254.")):
+            continue
+        seen.add(ip)
+        out.append({"ip": ip, "gateway": subnet_gateway(ip), "name": name,
+                    "kind": link_kind(name)})
+    for ip in _local_ipv4s():                 # anything the listing missed
+        if ip in seen or ip.startswith("127."):
+            continue
+        seen.add(ip)
+        out.append({"ip": ip, "gateway": subnet_gateway(ip), "name": "",
+                    "kind": ""})
+    return out
+
+
+def link_targets(link: Optional[str] = None) -> List[Tuple[str, str]]:
+    """(host, source_ip) pairs to probe: the CPE gateway of each local link,
+    bound to that link's own address.
+
+    `link` is an optional filter ("wifi" / "lan" / "usb"), never a default: with
+    it unset every link is offered, which is what lets two units on two links be
+    handled at the same time.
+    """
+    out: List[Tuple[str, str]] = []
+    for l in local_links():
+        if link and l["kind"] != link:
+            continue
+        gw = l["gateway"]
+        if gw and gw != l["ip"]:
+            out.append((gw, l["ip"]))
+    if not link:
+        for ip in COMMON_CPE_IPS:
+            if all(h != ip for h, _ in out):
+                out.append((ip, ""))
+    return out
+
+
+def source_for(host: str) -> str:
+    """Local address that reaches `host` on its own link ('' if none owns it).
+
+    Binding it pins the traffic to the right interface when two links share the
+    same device IP.
+    """
+    for l in local_links():
+        if l["gateway"] == host or same_subnet(l["ip"], host):
+            return l["ip"]
+    return ""
+
+
+def candidate_hosts(link: Optional[str] = None) -> List[str]:
+    """Hosts worth probing, in link order (the .1 of each local link, then the
+    common CPE IPs). Source binding lives in :func:`link_targets`."""
     cands: List[str] = []
-
-    def add(ip):
-        if ip and ip not in cands:
-            cands.append(ip)
-
-    for ip in _local_ipv4s():
-        parts = ip.split(".")
-        if len(parts) == 4 and parts[3] not in ("0", "1"):
-            add("%s.%s.%s.1" % (parts[0], parts[1], parts[2]))
+    # Two interfaces can share a subnet (one unit on both Wi-Fi and Ethernet),
+    # which is fine for probing - each pair carries its own bind - but a host
+    # list must not repeat them.
+    for h in (h for h, _ in link_targets(link)):
+        if h not in cands:
+            cands.append(h)
     for ip in COMMON_CPE_IPS:
-        add(ip)
+        if not link and ip not in cands:
+            cands.append(ip)
     return cands
 
 
-def find_device(timeout: float = 1.0, source_ip: Optional[str] = None) -> Optional[str]:
-    """Probe candidate IPs and return the first that looks like an S20 CPE
-    (web + a telnet/adb shell port, or the reqproc API answering)."""
-    for host in candidate_hosts():
-        ports = probe_ports(host, source_ip, timeout=timeout)
-        shelly = ports.get("telnet_nologin") or ports.get("telnet_stock") or ports.get("adb")
-        if ports.get("http") and (shelly or detect_web(host, source_ip, timeout=1.5)):
+def find_device(timeout: float = 0.3, source_ip: Optional[str] = None,
+                link: Optional[str] = None) -> Optional[str]:
+    """Probe the CPE gateway of every local link and return the first S20 there.
+
+    Each probe is bound to its own interface, so Wi-Fi, LAN and USB-RNDIS all
+    work - including two units at the same time. `link` narrows the search to
+    one kind when the caller wants that; it is never assumed.
+    """
+    for host, src in link_targets(link):
+        src = source_ip or src
+        ports = probe_ports(host, src, timeout=timeout)
+        shelly = (ports.get("telnet_nologin") or ports.get("telnet_stock")
+                  or ports.get("ssh") or ports.get("adb"))
+        if ports.get("http") and (shelly or detect_web(host, src, timeout=1.2)):
             return host
     return None
 
@@ -183,6 +325,20 @@ def open_shell(host: str, *, source_ip: Optional[str] = None,
             except Exception as e:  # noqa: BLE001
                 tried.append("telnet:%d %s/%s: %s" % (port, user, pw, e))
 
+    # SSH: the stock dropbear (box1 8357) - or the native /dropbear a stripped
+    # unit starts once dropbear_enable=y (box2), which is the no-upload path.
+    if ports.get("ssh"):
+        for user, pw in CREDS:
+            try:
+                sh = shmod.connect_ssh(host, username=user or "root", password=pw,
+                                       source_ip=source_ip, timeout=timeout)
+                if "zzD1SCzz" in sh.exec("echo zzD1SCzz"):
+                    login = "none" if not (user or pw) else "%s/%s" % (user, pw)
+                    return sh, "ssh", login
+                sh.close()
+            except Exception as e:  # noqa: BLE001
+                tried.append("ssh %s/%s: %s" % (user, pw, e))
+
     # ADB (TCP) as a fallback.
     if ports.get("adb"):
         try:
@@ -202,12 +358,11 @@ def find_nv(shell) -> str:
     for cmd in NV_CANDIDATES:
         out = shell.exec("%s get hw_version 2>/dev/null; echo __nv_%s__" % (cmd, "ok"),
                          settle=0.5)
-        # a working nv prints a value (or empty) then the marker, not "not found"
+        # A working nv prints a value (or empty) then the marker, not "not found".
+        # One exec per candidate: the old second "usage" confirm doubled the
+        # probe cost and could stall for minutes on a slow login prompt.
         if "__nv_ok__" in out and "not found" not in out.lower():
-            # confirm it really is the tool: usage or a value
-            chk = shell.exec("%s 2>&1 | head -1" % cmd, settle=0.4).lower()
-            if "cfg" in chk or "usage" in chk or cmd in ("nv", "cfg"):
-                return cmd
+            return cmd
     return ""
 
 
@@ -317,29 +472,51 @@ def detect_web(host: str, source_ip: Optional[str] = None, timeout: float = 4.0)
 # -- orchestration ---------------------------------------------------------
 
 def profile(host: Optional[str] = None, *, source_ip: Optional[str] = None,
-            timeout: float = 6.0) -> Profile:
+            timeout: float = 6.0, link: Optional[str] = None,
+            budget: float = 60.0) -> Profile:
     """Full self-discovery pass. Opens a shell, studies the unit, closes it.
 
-    With ``host`` omitted, the device IP is auto-discovered (any LAN/Wi-Fi/USB
-    IP the engineer may have set), so nothing here assumes 192.168.1.1.
+    With ``host`` omitted the unit is looked for on EVERY local link (Wi-Fi,
+    LAN, USB-RNDIS) and each probe is bound to its own interface, so nothing is
+    assumed about the IP or the link. `link` only narrows the search.
+
+    `budget` caps the wall-clock cost: a slow or half-dead unit must not wedge
+    the caller (the app runs this inside a request). Whatever was learned by the
+    deadline is returned, with a note that the profile is partial.
     """
+    t0 = time.time()
+
+    def over() -> bool:
+        return (time.time() - t0) > budget
+
     if not host:
-        host = find_device(timeout=1.0, source_ip=source_ip) or "192.168.1.1"
+        host = find_device(timeout=0.3, source_ip=source_ip, link=link)
+        if not host:
+            p = Profile(host="", source_ip=source_ip)
+            p.notes.append("no device found (link=%s)" % (link or "any"))
+            return p
+    if not source_ip:
+        source_ip = source_for(host)          # pin the right interface
     p = Profile(host=host, source_ip=source_ip)
-    p.ports = probe_ports(host, source_ip, timeout=1.0)
+    p.ports = probe_ports(host, source_ip, timeout=0.6)
+    if any(l["gateway"] == host and l["kind"] == "usb" for l in local_links()):
+        p.notes.append("USB link: device-only network, typically no internet")
     sh = None
     try:
         sh, transport, login = open_shell(host, source_ip=source_ip, timeout=timeout)
         p.shell_transport, p.shell_login = transport, login
         p.nv_cmd = find_nv(sh)
         if p.nv_cmd:
-            p.model = _nv_get(sh, p.nv_cmd, "hw_version")
-            p.firmware = _nv_get(sh, p.nv_cmd, "wa_inner_version")
-            p.lock_keys, p.locked = scan_locks(sh, p.nv_cmd)
-            for k in PWD_KEYS:
-                if _nv_get(sh, p.nv_cmd, k):
-                    p.has_unlock_pwd = True
-                    break
+            if not over():
+                p.model = _nv_get(sh, p.nv_cmd, "hw_version")
+                p.firmware = _nv_get(sh, p.nv_cmd, "wa_inner_version")
+            if not over():
+                p.lock_keys, p.locked = scan_locks(sh, p.nv_cmd)
+            if not over():
+                for k in PWD_KEYS:
+                    if _nv_get(sh, p.nv_cmd, k):
+                        p.has_unlock_pwd = True
+                        break
         else:
             p.notes.append("nv/cfg tool not found")
     except Exception as e:  # noqa: BLE001
@@ -350,5 +527,129 @@ def profile(host: Optional[str] = None, *, source_ip: Optional[str] = None,
                 sh.close()
         except Exception:  # noqa: BLE001
             pass
-    p.web_endpoint = detect_web(host, source_ip, timeout=3.0)
+    if not over():
+        p.web_endpoint = detect_web(host, source_ip, timeout=2.0)
+    if over():
+        p.notes.append("discovery budget (%ds) reached; profile is partial" % budget)
     return p
+
+# -- native access bootstrap (no payload) ---------------------------------
+
+def _daemon_up(host: str, source_ip: Optional[str], *, ssh: bool, telnet: bool,
+               adb: bool) -> Tuple[str, int]:
+    """(name, port) of the first wanted daemon now listening, else ("", 0)."""
+    if ssh:
+        p = shmod.first_open(host, shmod.SSH_PORTS, timeout=2.0)
+        if p:
+            return "ssh", p
+    if telnet:
+        p = shmod.first_open(host, shmod.TELNET_PORTS, timeout=2.0)
+        if p:
+            return "telnet", p
+    if adb:
+        p = shmod.first_open(host, shmod.ADB_PORTS, timeout=2.0)
+        if p:
+            return "adb", p
+    return "", 0
+
+
+def native_access(host: Optional[str] = None, *, password: Optional[str] = None,
+                  source_ip: Optional[str] = None, ssh: bool = True,
+                  telnet: bool = True, adb: bool = True, wait: float = 150.0,
+                  link: Optional[str] = None) -> Dict:
+    """Start a daemon the firmware ALREADY ships - no busybox upload.
+
+    This is the family-wide access path the box2 recon found: a stripped unit
+    has /dropbear on flash but ``dropbear_enable=n``, so nothing listens. The
+    firmware's own switch (goform ``TZ_CMD_SECURE_LOGIN``, the one service.js
+    uses) persists that flag and boot init starts the daemon, so a reboot is all
+    it takes. Pushing busybox stays the last resort, not the route.
+
+    Returns {ok, host, transport, port, steps, error}. Blocks for the reboot.
+    """
+    from .client import ZltClient
+    from . import devices
+
+    h = host or find_device(source_ip=source_ip, link=link)
+    if h and not source_ip:
+        source_ip = source_for(h)
+    steps: List[str] = []
+    if not h:
+        return {"ok": False, "host": "", "transport": "", "port": 0, "steps": steps,
+                "error": "device not found on any local link"}
+    try:
+        c = ZltClient(h, timeout=8.0)
+        wc = devices.read_web_config(c)
+        enc = True if wc.password_encode is None else wc.password_encode
+        c.login(password or "admin", encode=enc)
+        steps.append("web login ok")
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "host": h, "transport": "", "port": 0, "steps": steps,
+                "error": "web login failed: %s" % e}
+    try:
+        # set_secure keeps an axis unchanged when it is None.
+        shmod.set_secure(c, telnet=True if telnet else None,
+                         ssh=True if ssh else None, adb=True if adb else None)
+        steps.append("daemon flags set (ssh=%s telnet=%s adb=%s)"
+                     % (ssh, telnet, adb))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "host": h, "transport": "", "port": 0, "steps": steps,
+                "error": "the firmware refused the daemon switch: %s" % e}
+
+    # A daemon may come up live; give it a moment before rebooting.
+    name, port = _daemon_up(h, source_ip, ssh=ssh, telnet=telnet, adb=adb)
+    if name:
+        steps.append("%s already up on %d" % (name, port))
+        return {"ok": True, "host": h, "transport": name, "port": port,
+                "steps": steps, "error": ""}
+
+    try:
+        shmod.reboot(c)
+    except Exception:  # noqa: BLE001 - REBOOT_DEVICE drops the HTTP reply mid-flight
+        pass
+    steps.append("reboot sent (flag is persisted; boot init starts the daemon)")
+    time.sleep(25)  # device is going down; don't hammer it
+
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        name, port = _daemon_up(h, source_ip, ssh=ssh, telnet=telnet, adb=adb)
+        if name:
+            steps.append("%s up on %d" % (name, port))
+            return {"ok": True, "host": h, "transport": name, "port": port,
+                    "steps": steps, "error": ""}
+        time.sleep(4)
+    return {"ok": False, "host": h, "transport": "", "port": 0, "steps": steps,
+            "error": "no daemon listening after reboot (try another daemon, or the "
+                     "unit may gate it behind a config import)"}
+
+
+def ensure_shell(host: Optional[str] = None, *, password: Optional[str] = None,
+                 source_ip: Optional[str] = None, allow_bootstrap: bool = True,
+                 wait: float = 150.0, link: Optional[str] = None):
+    """A root shell by any means: existing transport first, native bootstrap second.
+
+    Returns (shell, transport, login, meta) where meta carries host,
+    bootstrapped and the steps taken. Raises RuntimeError if neither works.
+    """
+    steps: List[str] = []
+    h = host or find_device(source_ip=source_ip, link=link)
+    if not h:
+        raise RuntimeError("no device found on any local link (link=%s)"
+                           % (link or "any"))
+    if not source_ip:
+        source_ip = source_for(h)
+    try:
+        sh, transport, login = open_shell(h, source_ip=source_ip, timeout=8.0)
+        return sh, transport, login, {"host": h, "bootstrapped": False,
+                                      "steps": steps}
+    except Exception as e:  # noqa: BLE001
+        steps.append("no existing transport: %s" % e)
+    if not allow_bootstrap:
+        raise RuntimeError("; ".join(steps))
+    res = native_access(h, password=password, source_ip=source_ip, wait=wait)
+    steps += res.get("steps", [])
+    if not res.get("ok"):
+        raise RuntimeError(res.get("error") or "native access bootstrap failed")
+    sh, transport, login = open_shell(res["host"], source_ip=source_ip, timeout=10.0)
+    return sh, transport, login, {"host": res["host"], "bootstrapped": True,
+                                  "steps": steps}

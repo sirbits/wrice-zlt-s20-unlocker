@@ -48,6 +48,147 @@ def offline() -> None:
 
     print("offline: PASS (crypto, url shape, headers, json parse)")
 
+    # -- discovery engine (family-wide, IP-agnostic) ----------------------
+    from zlts20 import discover as disc
+
+    # The engine must not assume 192.168.1.1: gateway of every local subnet plus
+    # the common CPE IPs, deduped, never loopback.
+    hosts = disc.candidate_hosts()
+    assert "192.168.1.1" in hosts and "192.168.0.1" in hosts, hosts
+    assert len(hosts) == len(set(hosts)), hosts
+    assert not any(h.startswith("127.") for h in hosts), hosts
+
+    class FakeShell:
+        """Just enough of a shell to exercise nv discovery/unlock offline."""
+
+        def __init__(self, store):
+            self.store = dict(store)
+            self.cmds = []
+
+        def exec(self, cmd, settle=0.0):
+            self.cmds.append(cmd)
+            parts = cmd.split()
+            if parts[:2] == ["nv", "show"]:
+                body = "\r\n".join("%s=%s" % kv for kv in self.store.items())
+                return body + "\r\n# "
+            if parts[:2] == ["nv", "set"]:
+                name, _, val = parts[2].partition("=")
+                self.store[name] = val
+                return ""
+            if parts[:2] == ["nv", "unset"]:
+                self.store.pop(parts[2], None)
+                return ""
+            return ""
+
+        def close(self):
+            pass
+
+    sh = FakeShell({"tz_lock_sim": "0", "use_lock_net": "yes",
+                    "tz_lock_plmn_state": "no", "tz_lock_plmn_list": "65501",
+                    "orange_lock_plmn_state": "1", "tz_unlock_plmn_pwd": "0000",
+                    "cellid_lock": "0"})
+    keys, locked = disc.scan_locks(sh, "nv")
+    assert locked, keys
+    assert "use_lock_net" in keys and "tz_lock_plmn_list" in keys, keys
+    assert "orange_lock_plmn_state" in keys, keys          # box2's extra key
+    # A password is not a lock toggle, and an unrelated "cellid_lock" is noise.
+    assert "tz_unlock_plmn_pwd" not in keys and "cellid_lock" not in keys, keys
+
+    res = disc.unlock(sh, "nv", keys)
+    assert res["ok"] and not res["locked_after"], res
+    assert sh.store["use_lock_net"] == "no", sh.store
+    assert "tz_lock_plmn_list" not in sh.store, sh.store
+    assert sh.store["orange_lock_plmn_state"] == "0", sh.store
+
+    p = disc.Profile(host="192.168.0.1", shell_transport="ssh", nv_cmd="nv")
+    assert p.as_dict()["host"] == "192.168.0.1"
+    assert p.as_dict()["shell_transport"] == "ssh"
+
+    print("discovery: PASS (host candidates, lock scan, family unlock, profile)")
+    # -- discovery links: Wi-Fi, LAN and USB-RNDIS are all equal ---------
+    assert disc.subnet_gateway("192.168.0.2") == "192.168.0.1"
+    assert disc.subnet_gateway("192.168.1.24") == "192.168.1.1"
+    assert disc.same_subnet("192.168.0.2", "192.168.0.9")
+    assert not disc.same_subnet("192.168.0.2", "192.168.1.1")
+    assert disc.link_kind("Wi-Fi") == "wifi"
+    assert disc.link_kind("Ethernet") == "lan"
+    assert disc.link_kind("Remote NDIS based Internet Sharing Device") == "usb"
+
+    netsh = (
+        'Configuration for interface "Wi-Fi"\n'
+        "    DHCP enabled:                         Yes\n"
+        "    IP Address:                           192.168.1.24\n"
+        'Configuration for interface "Remote NDIS based Internet Sharing Device"\n'
+        "    IP Address:                           192.168.0.2\n"
+    )
+    pairs = disc._parse_netsh_addresses(netsh)
+    assert ("Wi-Fi", "192.168.1.24") in pairs and len(pairs) == 2, pairs
+
+    # Every link is offered (no link is hardcoded) and each target is source
+    # bound, so two units sharing 192.168.1.1 stay apart.
+    targets = disc.link_targets()
+    assert targets, "link_targets returned nothing"
+    assert all(h and isinstance(s, str) for h, s in targets), targets
+    assert all(not h.startswith("127.") for h, _ in targets), targets
+    # A link filter narrows; it never falls back to unbound common IPs.
+    assert all(s for _, s in disc.link_targets("usb")), disc.link_targets("usb")
+
+    print("links: PASS (wifi/lan/usb discovery, source binding, filters)")
+    # -- unlock view is per device: only the keys this unit has -----------
+    from zlts20 import simunlock
+
+    class NvShell:
+        """nv/cfg shell stub: just enough to exercise presence filtering."""
+
+        def __init__(self, store):
+            self.store = dict(store)
+
+        def exec(self, cmd, settle=0.0):
+            c = cmd.strip()
+            if c.startswith("nv show"):
+                return ("\r\n".join("%s=%s" % kv for kv in self.store.items())
+                        + "\r\n~ # ")
+            if c.startswith("nv get "):
+                return self.store.get(c[7:].strip(), "") + "\r\n~ # "
+            if c.startswith("nv set "):
+                name, _, val = c[7:].partition("=")
+                self.store[name.strip()] = val.strip()
+                return "~ # "
+            if c.startswith("nv unset "):
+                self.store.pop(c[9:].strip(), None)
+                return "~ # "
+            if c.startswith("at_cmd"):
+                if "CPIN" in c:
+                    return "+CPIN: READY\r\nOK\r\n~ # "
+                return '+COPS: 0,2,"62401",7\r\nOK\r\n~ # '
+            return "~ # "
+
+        def close(self):
+            pass
+
+    box1_store = {"tz_lock_sim": "0", "use_lock_net": "no",
+                  "tz_lock_plmn_state": "no", "sim_plmn": "62401",
+                  "network_provider": "MTN"}
+    s1 = simunlock.read_status(NvShell(box1_store))
+    assert "orange_lock_plmn_state" not in s1["flags"], s1["flags"]
+    assert s1["flags"].get("tz_lock_sim") == "0", s1["flags"]
+    assert s1["locked"] is False, s1
+
+    s2 = simunlock.read_status(NvShell(dict(box1_store,
+                                            orange_lock_plmn_state="1")))
+    assert "orange_lock_plmn_state" in s2["flags"], s2["flags"]
+    assert s2["locked"] is True, s2
+
+    # unlock must not invent keys this unit does not have
+    fake = NvShell(dict(box1_store))
+    simunlock.unlock(fake)
+    assert "orange_lock_plmn_state" not in fake.store, fake.store
+
+    print("unlock view: PASS (per-device keys, no cross-unit noise)")
+
+
+
+
 
 def live(host: str) -> None:
     c = ZltClient(host, timeout=6.0)

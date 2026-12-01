@@ -126,6 +126,58 @@ Status: [x]=done+in repo, [~]=partial, [ ]=pending.
 - [x] GUI: per-view persistence. Each page is a full navigation, so inputs/selections cleared on return. _PERSIST script (injected by _page into every view) saves every id'd input/select/textarea value + data-keep panels' innerHTML to localStorage keyed by pathname, restores on load; passwords + file inputs excluded. data-keep tagged on #plmn, #scanres, #stat, #fwtbl so scanned operators / status / partition table survive navigation.
 - LIVE STATE 2026-11-30 (user's unit, from screenshot): Shell page connects telnet 4719 -> stock telnetd shows "TZ login:" (password unknown = KEYSTONE blocker, item above); SSH 8357 dropbear too old for default paramiko (kex fix just landed, retest). Layout confirmed clean by user.
 - [x] KEYSTONE ATTACK - passwordless root via ADB (new src/zlts20/adb.py). The TZ-login telnet password and old-dropbear SSH are both dead ends, but these headless units also run adbd (5555) and, like most screenless CPE/MiFi, ship it as ROOT with auth effectively off (no UI to approve a key). So ADB = password-free root, and adbEnable is already a plain web goform flag (shell.set_secure(adb=True)). Implemented a from-scratch, dependency-free ADB client (CNXN/AUTH/OPEN/WRTE/OKAY/CLSE framing; no-auth path + best-effort RSA sign/pubkey-push if a key exists; shell: streams give CLEAN output, no PTY/prompt noise). Wiring: shell.ADB_PORTS + enable_adb + open_shell(transport="adb")->adb.AdbShell(.exec for onbox); server _ws_adb bridges xterm to adbd with a single-reader-thread model; /api/shell/open + /reboot handle adb (enable, else flag+reboot+wait 5555); GUI shell-type dropdown gains "ADB (root, no password)" as the DEFAULT, Enable-ADB button, and Firmware auto-connect tries adb before telnet. Offline-verified (framing self-test + imports + page). LIVE-UNTESTED on the user's unit: needs confirmation adbd is reachable/insecure on 5555 (if adbEnable was off, it may require one reboot; if this build's adbd enforces auth, it cannot be approved headless and telnet/config remain). This is the leading unblock for shell/firmware/file-mgr/nv-unlock.
+- [x] SELF-DISCOVERY WIRED (it was engine-only after the last commit). CLI:
+  `zlts20 discover [--target IP] [--source IP] [--enter] [--unlock]` prints the
+  profile (host/transport/creds/nv/model/firmware/web endpoint/locks) and
+  `--enter` gets a root shell by any means. GUI Device page: "Discover on this
+  network" -> /api/device/discover (retargets the app at the found IP and adds
+  it to the switcher) and "Enter shell (no upload)" -> /api/shell/enter.
+  /api/shell/open now falls back to discovery (no web login needed) whenever the
+  goform path fails. discover.open_shell also tries SSH, so the native dropbear
+  path is usable, and find_device counts an SSH-only unit as reachable.
+- [x] NATIVE ACCESS BOOTSTRAP, no payload (the box2 finding, implemented):
+  discover.native_access() flips the firmware's own daemon switch
+  (TZ_CMD_SECURE_LOGIN) for dropbear/telnetd/adbd, reboots, and waits for the
+  port - so a stripped unit is entered with what it already ships, not a busybox
+  upload. discover.ensure_shell() = existing transport first, bootstrap second.
+  shell.connect_ssh() re-enables the old dropbear's legacy kex/cipher/hostkey one
+  name at a time (shared by discovery, onbox --transport ssh). Offline tests
+  cover host discovery + lock scan/unlock; the reboot path is LIVE-UNTESTED this
+  session (no unit attached) - one live run on box2 remains.
+- [x] BUG: device dropdown mixed the boxes. View state was persisted by
+  pathname only, so box2's data-keep panels (unlock flags, status table,
+  partition table) were restored into box1's page, and the switcher value
+  itself was restored, so the label lied about the active host. Fixed:
+  every page carries window.__DEV__ (the server's device_host) and the
+  persistence key includes it; the switcher is never restored from storage;
+  shell scrollback is per device too. The unlock page now states "live from
+  <host>" or "offline - last saved reading" and disables Unlock when the
+  unit cannot be reached. Successful unlock reads are saved per host in
+  gui/.cache/readings.json (gitignored) so a powered-down box still shows
+  ITS last known state, never another unit's. This is the app-side half of
+  the family rule: per-device data, no cross-talk.
+- [x] Band lock fixed + laid out. The write already matched service.js
+  (TZ_SET_LOCK_BAND with band_state/band_list/wcdma_list/tds_list/zeact), but
+  the READ used proc_get `band_list` instead of the device's own
+  TZ_GET_LOCK_BAND, and _ok() treated an empty reply as success, so an applied
+  lock read back unchanged (looked like it did nothing). Now: read via
+  TZ_GET_LOCK_BAND (proc_get only as fallback), and a write is only reported
+  done when the read-back equals the requested set; otherwise the UI shows what
+  the device actually reports plus its raw reply. Card rebuilt as a band grid
+  of tiles (auto-fill, accent border when ticked) with a live selected count
+  and the device's current lock shown above it. Offline-verified (compile,
+  tests, page render); the live apply is untested here (needs the device
+  password/session).
+- [x] Unlock page showed another variant's keys: `orange_lock_plmn_state`
+  (box2 / Transsion DEMO) appeared on box1 as "(unset)". read_status read a
+  FIXED key list, and a missing key returns empty, so absence looked like an
+  unset value. Now `nv_show_keys()` reads `nv show` once and every key is
+  reported only if this unit has it (password keys too), so the page shows what
+  the unit has and nothing else. unlock() also skips keys the unit lacks
+  instead of creating them, and reuses the same presence set for before/after
+  (one nv show instead of three). Offline-tested with a box1-style store and a
+  box2-style store (orange flag present).
+
 - Process: spec-driven, token-lean; every new request recorded here before coding.
 
 ## Rules

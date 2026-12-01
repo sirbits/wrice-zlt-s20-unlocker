@@ -21,3 +21,4 @@ AmtTool/
 # pushed device files (keep the README, not the binaries)
 gui/push-files/*
 !gui/push-files/README.md
+gui/.cache/

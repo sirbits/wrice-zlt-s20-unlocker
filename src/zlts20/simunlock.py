@@ -95,6 +95,26 @@ def nv_unset(shell, key: str) -> None:
     shell.exec("nv unset %s" % key, settle=0.5)
 
 
+def nv_show_keys(shell) -> Optional[set]:
+    """Names actually present in ``nv show`` on this unit, or None if unreadable.
+
+    Key presence is per device, not per family: box1 (retail RR21S) has no
+    ``orange_*`` keys at all, while box2 (DEMO/Transsion) does. Reading a fixed
+    list and printing empty values made every unit look like it had every key,
+    so the box-only keys showed up on the wrong unit as "(unset)".
+    """
+    raw = shell.exec("nv show 2>/dev/null", settle=2.0)
+    keys = set()
+    for ln in raw.replace("\r", "").split("\n"):
+        s = ln.strip()
+        if "=" not in s:
+            continue
+        name = s.split("=", 1)[0].strip()
+        if name and " " not in name:
+            keys.add(name)
+    return keys or None
+
+
 def nv_exists(shell, key: str) -> bool:
     """True if the key is present (has a line in ``nv show``)."""
     out = _clean(shell.exec("nv show 2>/dev/null | grep -c '^%s='" % key, settle=1.2),
@@ -134,16 +154,30 @@ def _is_locked(flags: Dict[str, str], cpin: str) -> bool:
     return False
 
 
-def read_status(shell) -> Dict:
-    """Return the current lock picture without changing anything."""
-    flags = {k: nv_get(shell, k) for k in _LOCK_FLAGS}
-    flags["tz_lock_plmn_list"] = nv_get(shell, "tz_lock_plmn_list")
+def read_status(shell, present: Optional[set] = None) -> Dict:
+    """Return the current lock picture without changing anything.
+
+    Only keys this unit actually has are reported, so a variant's keys (e.g.
+    box2's ``orange_lock_plmn_state``) never appear on a unit that lacks them.
+    """
+    if present is None:
+        present = nv_show_keys(shell)
+
+    def has(key: str) -> bool:
+        return True if present is None else key in present
+
+    flags: Dict[str, str] = {}
+    for k in _LOCK_FLAGS:
+        if has(k):
+            flags[k] = nv_get(shell, k)
     cops = _at(shell, "AT+COPS?")
     cpin = _at(shell, "AT+CPIN?")
     plmn = nv_get(shell, "sim_plmn") or nv_get(shell, "network_num_oper")
     operator = nv_get(shell, "network_provider")
     pwd = ""
     for k in _PWD_KEYS:
+        if not has(k):
+            continue
         pwd = nv_get(shell, k)
         if pwd:
             break
@@ -164,10 +198,17 @@ def unlock(shell) -> Dict:
 
     Idempotent. Returns before/after status and the steps taken.
     """
-    before = read_status(shell)
+    present = nv_show_keys(shell)
+    before = read_status(shell, present)
     steps: List[str] = []
 
+    def has(key: str) -> bool:
+        # Unreadable nv show -> fall back to writing the canonical set.
+        return True if present is None else key in present
+
     for key, val in _UNLOCK_SET:
+        if not has(key):
+            continue          # absent on this unit: creating it is just noise
         if val is None:
             nv_unset(shell, key)
             steps.append("cleared %s" % key)
@@ -176,7 +217,7 @@ def unlock(shell) -> Dict:
             steps.append("%s=%s" % (key, val))
 
     for key, val in _VARIANT_SET:
-        if nv_exists(shell, key):
+        if (key in present) if present is not None else nv_exists(shell, key):
             nv_set(shell, key, val)
             steps.append("%s=%s" % (key, val))
 
@@ -187,6 +228,8 @@ def unlock(shell) -> Dict:
     # the facility is not implemented - +CME ERROR: 4).
     pwd = ""
     for k in _PWD_KEYS:
+        if present is not None and k not in present:
+            continue
         pwd = nv_get(shell, k)
         if pwd:
             break
@@ -194,7 +237,7 @@ def unlock(shell) -> Dict:
         r = _at(shell, 'AT+CLCK="PN",0,"%s"' % pwd)
         steps.append('AT+CLCK PN,0 -> %s' % (r[:40] or "ok"))
 
-    after = read_status(shell)
+    after = read_status(shell, present)
     return {
         "ok": not after["locked"],
         "before": before,

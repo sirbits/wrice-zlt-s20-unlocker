@@ -44,6 +44,30 @@ _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 # fields can auto-fill with creds that actually authenticate on our units.
 _CR_USER = "zlts20"
 _CR_PASS = "zlts20"
+# Last successful readings per device, on disk so a unit that is offline (or a
+# powered-down box) still shows what was discovered from it. Git-ignored.
+READINGS = Path(__file__).resolve().parent / ".cache" / "readings.json"
+
+
+def _readings() -> Dict[str, Dict]:
+    try:
+        return json.loads(READINGS.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - absent or corrupt cache is not an error
+        return {}
+
+
+def _save_reading(host: str, kind: str, data: Dict) -> None:
+    try:
+        READINGS.parent.mkdir(parents=True, exist_ok=True)
+        allr = _readings()
+        allr.setdefault(host, {})[kind] = {"ts": time.time(), "data": data}
+        READINGS.write_text(json.dumps(allr, indent=1), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _saved_reading(host: str, kind: str) -> Optional[Dict]:
+    return (_readings().get(host) or {}).get(kind)
 
 
 class _State:
@@ -76,7 +100,7 @@ class _State:
         return c
 
 
-def _page(title: str, body: str) -> bytes:
+def _page(title: str, body: str, dev: str = "") -> bytes:
     tl = title.lower()
     def on(k):
         return ' class="on"' if k else ''
@@ -91,8 +115,10 @@ def _page(title: str, body: str) -> bytes:
                on("files" in tl), on("firmware" in tl), on("069" in title or "ACS" in title)))
     html = ('<!doctype html><html><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>%s</title>%s</head><body>%s<main class="main">%s</main>%s%s</body></html>'
-            % (title, _CSS, side, body, _PERSIST, _DEVSWITCH))
+            '<title>%s</title>%s<script>window.__DEV__=%s;</script></head>'
+            '<body>%s<main class="main">%s</main>%s%s</body></html>'
+            % (title, _CSS, json.dumps(dev or ""), side, body, _PERSIST,
+               _DEVSWITCH))
     return html.encode("utf-8")
 
 
@@ -274,6 +300,11 @@ padding-bottom:11px;margin-bottom:15px;border-bottom:1px solid var(--line)}
 .hint{color:var(--muted);font-size:12px;line-height:1.5}
 /* web console = square corners (app window stays rounded; that is separate) */
 .card,button,a.btn,input,select,textarea,.tag,.pill,pre,#term,code,.kbd,.topbar nav a,#term canvas,.subpanel{border-radius:0 !important}
+.bandgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(86px,1fr));gap:8px}
+.bandtile{display:flex;align-items:center;gap:8px;padding:10px 11px;border:1px solid var(--line);border-radius:9px;background:var(--panel);font:600 12px var(--mono);text-transform:none;letter-spacing:.3px;cursor:pointer;user-select:none;height:auto;color:var(--ink)}
+.bandtile:hover{border-color:var(--accent)}
+.bandtile input{margin:0;width:15px;height:15px;accent-color:var(--accent)}
+.bandtile.on{border-color:var(--accent);background:var(--accentdim)}
 </style>"""
 
 # Per-view persistence: each page is its own full navigation, so without this a
@@ -281,11 +312,12 @@ padding-bottom:11px;margin-bottom:15px;border-bottom:1px solid var(--line)}
 # clear on return. Saved per pathname in localStorage; passwords are excluded.
 _PERSIST = r"""<script>
 (function(){
- var K='wrice:'+location.pathname+':',S;
+ var K='wrice:'+(window.__DEV__||'')+':'+location.pathname+':',S;
  try{S=window.localStorage;}catch(e){return;}
  if(!S)return;
  function each(fn){try{document.querySelectorAll('[id]').forEach(fn);}catch(e){}}
  function save(){each(function(el){
+   if(el.id==='devsel')return;      // the switcher always reflects the server
    var t=el.tagName;
    if((t==='INPUT'||t==='SELECT'||t==='TEXTAREA')&&el.type!=='file'&&el.type!=='password'){
      if(el.type==='checkbox'||el.type==='radio')S.setItem(K+'v:'+el.id,el.checked?'1':'0');
@@ -294,6 +326,7 @@ _PERSIST = r"""<script>
    if(el.hasAttribute('data-keep'))S.setItem(K+'h:'+el.id,el.innerHTML);
  });}
  function restore(){each(function(el){
+   if(el.id==='devsel')return;
    if(el.hasAttribute('data-keep')){var h=S.getItem(K+'h:'+el.id);if(h!=null)el.innerHTML=h;}
    var v=S.getItem(K+'v:'+el.id);if(v==null)return;var t=el.tagName;
    try{
@@ -341,6 +374,12 @@ _DEVICE = r"""<div class="wrap">
 <div class="row"><span id="dst" class="hint"></span>
 <button class="pri" onclick="loadStatus()">Refresh</button></div></div>
 
+<div class="card"><h3>Find this device</h3>
+<div class="row"><select id="link" style="width:auto"><option value="any">Any link (Wi-Fi / LAN / USB)</option><option value="wifi">Wi-Fi</option><option value="lan">LAN</option><option value="usb">USB RNDIS</option></select>
+<button class="pri" onclick="devDiscover()">Discover on this network</button>
+<button onclick="devEnter()">Enter shell (no upload)</button><span id="discst" class="hint"></span></div>
+<div id="discsum" class="hint" style="margin-top:8px">Finds the unit at any IP on your LAN / Wi-Fi / USB, then reports its transport, nv tool, firmware and lock state. "Enter shell" starts a daemon the firmware already ships (native dropbear / telnetd / adbd) and reboots once to start it; nothing is uploaded.</div></div>
+
 <div class="card pad0" style="padding:0">
 <table id="stat" data-keep><tr><td class="hint" style="padding:16px">Press Refresh to read the device.</td></tr></table></div>
 
@@ -376,8 +415,9 @@ _DEVICE = r"""<div class="wrap">
 
 <div class="grid">
 <div class="card"><h3>Band lock</h3>
-<div id="bandboxes" class="row" style="gap:10px 16px;flex-wrap:wrap"><span class="hint">loading supported bands...</span></div>
-<div class="row" style="margin-top:12px"><button class="pri" onclick="setBand()">Lock selected</button>
+<div class="row" style="justify-content:space-between;margin:0 0 10px"><span id="bandcount" class="hint">loading supported bands...</span><span id="banddev" class="hint"></span></div>
+<div id="bandboxes" class="bandgrid"><span class="hint">loading supported bands...</span></div>
+<div class="row" style="margin-top:14px"><button class="pri" onclick="setBand()">Lock selected</button>
 <button onclick="clearBand()">Clear lock (all bands)</button><span id="band_st" class="hint"></span></div>
 <div id="band_res" class="hint" style="margin-top:8px"></div></div>
 
@@ -409,24 +449,60 @@ async function scanNet(){var s=document.getElementById('scanres');s.textContent=
   list.forEach(function(o){var op=document.createElement('option');op.value=o.plmn;op.textContent=o.name+' ('+o.plmn+(o.stat?(' '+o.stat):'')+')';sel.appendChild(op);});
   s.textContent=' '+list.length+' operators';}
 async function selNet(){var d=await post('/api/dev/network',{op:'select',plmn:document.getElementById('plmn').value,rat:document.getElementById('rat').value});mark('net_st',d,'selected');}
+function esc2(s){return (s==null?'':(''+s)).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}
+function bandList(a){return (a&&a.length)?a.map(function(x){return 'B'+x;}).join(', '):'none';}
 async function loadBands(){var d=await post('/api/dev/bands',{});
   var sup=(d.ok&&d.supported&&d.supported.length)?d.supported:[1,2,3,5,7,8,20,28,38,40,41];
   var locked=(d.ok&&d.locked)?d.locked:[];
   document.getElementById('bandboxes').innerHTML=sup.map(function(b){
-    return '<label style="font:600 12px var(--mono);text-transform:none;display:flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox" value="'+b+'"'+(locked.indexOf(b)>=0?' checked':'')+'> B'+b+'</label>';}).join('')
-    +(d.ok?'':' <span class=mut>(device list unavailable - common bands shown)</span>');}
+    return '<label class="bandtile'+(locked.indexOf(b)>=0?' on':'')+'">'
+      +'<input type="checkbox" value="'+b+'" onchange="bandCount()"'+(locked.indexOf(b)>=0?' checked':'')+'>'
+      +'<span>B'+b+'</span></label>';}).join('');
+  var dv=document.getElementById('banddev');
+  if(dv){if(!d.ok)dv.innerHTML='<span class=bad>read failed: '+esc2(d.error||'')+'</span>';
+    else dv.innerHTML=(locked.length?('locked on device: <b>'+bandList(locked)+'</b>'):'device: <b>no band restriction</b>')
+      +(d.state?' <span class=mut>state '+esc2(d.state)+'</span>':'');}
+  bandCount();}
+function bandCount(){var n=document.querySelectorAll('#bandboxes input:checked').length;
+  var c=document.getElementById('bandcount');if(c)c.textContent=n?(n+' band'+(n>1?'s':'')+' selected'):'no bands selected (router keeps all)';
+  [].slice.call(document.querySelectorAll('#bandboxes .bandtile')).forEach(function(t){
+    t.classList.toggle('on',!!t.querySelector('input:checked'));});}
 function selectedBands(){return [].slice.call(document.querySelectorAll('#bandboxes input:checked')).map(function(i){return i.value;}).join(',');}
 async function setBand(){var sel=selectedBands();if(!sel){mark('band_st',{ok:0,error:'tick at least one band'});return;}
-  var d=await post('/api/dev/band',{op:'set',band_list:sel});mark('band_st',d,'locked');}
-async function clearBand(){var d=await post('/api/dev/band',{op:'clear'});mark('band_st',d,'cleared');loadBands();}
+  var s=document.getElementById('band_st');s.innerHTML=' <span class=mut>applying...</span>';
+  var d=await post('/api/dev/band',{op:'set',band_list:sel});
+  if(!d.ok){mark('band_st',{ok:0,error:d.error||('device replied: '+(d.reply||'no reply'))});loadBands();return;}
+  if(d.verified)mark('band_st',{ok:1},'locked to '+bandList((d.after||{}).locked));
+  else mark('band_st',{ok:0,error:'device did not confirm - it reports '+bandList((d.after||{}).locked)});
+  loadBands();}
+async function clearBand(){var s=document.getElementById('band_st');s.innerHTML=' <span class=mut>clearing...</span>';
+  var d=await post('/api/dev/band',{op:'clear'});
+  if(!d.ok){mark('band_st',{ok:0,error:d.error||('device replied: '+(d.reply||'no reply'))});loadBands();return;}
+  if(d.verified)mark('band_st',{ok:1},'lock cleared - all bands allowed');
+  else mark('band_st',{ok:0,error:'device still reports '+bandList((d.after||{}).locked)});
+  loadBands();}
 async function setAnt(){var d=await post('/api/dev/antenna',{only_antenna:document.getElementById('ant').value,lte_txpower:document.getElementById('txp').value});mark('ant_st',d,'applied');}
 async function setLock(){var d=await post('/api/dev/loginlock',{lock_code:document.getElementById('lock').value});mark('lock_st',d,'set');}
+async function devDiscover(){var s=document.getElementById('discst');s.textContent=' scanning local subnets...';
+  var d=await post('/api/device/discover',{link:(document.getElementById('link')||{}).value||'any'});if(!d.ok){s.innerHTML=' <span class=bad>'+((d.error||'not found')+'').replace(/</g,'&lt;')+'</span>';return;}
+  var p=d.profile||{},m=d.summary||{};
+  s.innerHTML=' <span class=ok>found '+d.host+'</span>';
+  document.getElementById('discsum').innerHTML='web: <b>'+((p.web_endpoint)||'-')+'</b> &middot; shell: <b>'+((p.shell_transport)||'none')+'</b>'+
+    ' ('+((p.shell_login)||'-')+') &middot; nv: <b>'+((p.nv_cmd)||'none')+'</b> &middot; firmware: <b>'+((p.firmware)||'-')+'</b>'+
+    ' &middot; locked: <b>'+(p.locked?'yes':'no')+'</b>'+((m.notes&&m.notes.length)?('<br>'+m.notes.join('; ')):'');
+  loadStatus();}
+async function devEnter(){var s=document.getElementById('discst');
+  s.innerHTML=' <span class=mut>entering (may reboot the device, up to ~2.5 min)...</span>';
+  var d=await post('/api/shell/enter',{});
+  if(d.ok)s.innerHTML=' <span class=ok>'+d.transport+' shell ready'+(d.bootstrapped?' (native daemon started, rebooted)':'')+'</span>';
+  else s.innerHTML=' <span class=bad>'+((d.error||'failed')+'').replace(/</g,'&lt;')+'</span>';}
 loadStatus();loadBands();
 </script>"""
 
 _UNLOCK = r"""<div class="wrap">
 <h1>Carrier unlock</h1>
 <div class="sub" style="margin:-4px 0 16px">Reads the SIM/network lock state over a root shell and, in one click, clears it so the router accepts any operator's SIM. Works across the ZLT S20 family: lock flags and the unlock password are read from the device, not hardcoded.</div>
+<div id="dcache" class="sub" style="margin:-6px 0 12px"></div>
 
 <div class="card">
 <div class="cardhead"><h3 style="margin:0">Status</h3><button id="refresh" onclick="loadStatus()">Refresh</button></div>
@@ -449,10 +525,20 @@ _UNLOCK = r"""<div class="wrap">
 </div>
 <script>
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
+function esc(s){return (s==null?'':(''+s)).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function render(s){
   var v=document.getElementById('verdict');
-  if(s.error){v.textContent='error: '+s.error;v.style.color='var(--bad)';return;}
-  v.textContent=s.verdict;v.style.color=s.locked?'var(--bad)':'var(--ok)';
+  var dc=document.getElementById('dcache'),btn=document.getElementById('btn');
+  var live=(s.live!==false);
+  if(dc){
+    if(live)dc.innerHTML='<span class=ok>live</span> <span class=mut>'+esc(s.host||'device')+'</span>';
+    else{var when=s.cached_at?new Date(s.cached_at*1000).toLocaleString():'';
+      dc.innerHTML='<span class=bad>'+(s.cached?'offline - last saved reading':'not connected')+'</span> '
+        +'<span class=mut>'+esc(s.host||'')+(when?' from '+when:'')+(s.error?' - '+esc(s.error):'')+'</span>';}
+  }
+  if(btn)btn.disabled=!live;
+  if(s.error&&s.flags===undefined){v.textContent='error: '+s.error;v.style.color='var(--bad)';return;}
+  v.textContent=s.verdict||(s.locked?'locked':'unlocked');v.style.color=s.locked?'var(--bad)':'var(--ok)';
   document.getElementById('v_op').textContent=s.operator||'-';
   document.getElementById('v_plmn').textContent=s.plmn||'-';
   document.getElementById('v_cpin').textContent=(s.cpin||'-').replace('+CPIN:','').trim()||'-';
@@ -464,7 +550,7 @@ async function loadStatus(){
   var d=await post('/api/unlock/status',{});render(d);
 }
 async function doUnlock(){
-  var b=document.getElementById('btn');b.disabled=true;
+  var b=document.getElementById('btn');if(b.disabled)return;b.disabled=true;
   var u=document.getElementById('ust');u.textContent='unlocking...';u.className='mut';
   var st=document.getElementById('steps');
   var d=await post('/api/unlock/do',{});
@@ -553,7 +639,7 @@ _SHELL = r"""<div class="wrap">
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/xterm-addon-fit.js"></script>
 <script>
-var BUFKEY='wrice:shellbuf';
+var BUFKEY='wrice:shellbuf:'+((window.__DEV__)||'');
 var term=new Terminal({cursorBlink:true,scrollback:10000,
   fontFamily:'"Cascadia Mono","JetBrains Mono","Consolas",monospace',fontSize:13,
   theme:{background:'#060708',foreground:'#b7c0b9',cursor:'#9aa7a0',selectionBackground:'#2b4f4a'}});
@@ -951,19 +1037,25 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path.split("?", 1)[0]
         if p == "/":
-            self._send(200, _page("wrice management", _LANDING))
+            self._send(200, _page("wrice management", _LANDING,
+                                  self.state.device_host))
         elif p == "/device":
-            self._send(200, _page("Device controls", _DEVICE))
+            self._send(200, _page("Device controls", _DEVICE,
+                                  self.state.device_host))
         elif p == "/unlock":
-            self._send(200, _page("Carrier unlock", _UNLOCK))
+            self._send(200, _page("Carrier unlock", _UNLOCK,
+                                  self.state.device_host))
         elif p == "/shell":
-            self._send(200, _page("Device shell", _SHELL))
+            self._send(200, _page("Device shell", _SHELL,
+                                  self.state.device_host))
         elif p == "/fs":
-            self._send(200, _page("Files", _FILES))
+            self._send(200, _page("Files", _FILES, self.state.device_host))
         elif p == "/firmware":
-            self._send(200, _page("Firmware", _FIRMWARE))
+            self._send(200, _page("Firmware", _FIRMWARE,
+                                  self.state.device_host))
         elif p == "/tr069":
-            self._send(200, _page("TR-069 ACS", _TR069))
+            self._send(200, _page("TR-069 ACS", _TR069,
+                                  self.state.device_host))
         elif p == "/ws/tr069":
             self._ws_tr069()
         elif p == "/ws/shell":
@@ -1418,6 +1510,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._dev_write("loginlock", b))
         elif p == "/api/device/host":
             self._json(self._device_host_set(b))
+        elif p == "/api/device/discover":
+            self._json(self._device_discover(b))
+        elif p == "/api/shell/enter":
+            self._json(self._shell_enter(b))
         elif p == "/api/fs/list":
             self._json(self._fs_list(b))
         elif p == "/api/fs/pull":
@@ -1763,15 +1859,35 @@ class _Handler(BaseHTTPRequestHandler):
         return sorted(out)
 
     def _dev_bands(self):
+        """Supported + currently locked LTE bands.
+
+        TZ_GET_LOCK_BAND (the switch the device's own web UI calls) is
+        authoritative; the proc_get `band_list` field is only a fallback, and
+        `tz_lte_bands` is what the modem advertises as supported. Reading the
+        wrong source is why an applied lock looked like it had no effect.
+        """
         try:
             c = self.state.logged_client()
-            d = c.get("tz_lte_bands", "band_list", "band_state", multi=True)
-            if not isinstance(d, dict):
-                d = {}
-            return {"ok": True,
-                    "supported": self._parse_bands(d.get("tz_lte_bands", "")),
-                    "locked": self._parse_bands(d.get("band_list", "")),
-                    "state": d.get("band_state", "")}
+            out = {"ok": True, "supported": [], "locked": [], "state": "",
+                   "source": "proc_get"}
+            try:
+                from zlts20.goforms import Writes
+                g = Writes(c).get_lock_band()
+                if isinstance(g, dict):
+                    out["locked"] = self._parse_bands(g.get("band_list", ""))
+                    out["state"] = str(g.get("band_state", "") or "")
+                    out["source"] = "TZ_GET_LOCK_BAND"
+            except Exception:  # noqa: BLE001 - fall back to proc_get
+                pass
+            if out["source"] != "TZ_GET_LOCK_BAND" or not out["locked"]:
+                d = c.get("band_list", "band_state", multi=True)
+                if isinstance(d, dict):
+                    if not out["locked"]:
+                        out["locked"] = self._parse_bands(d.get("band_list", ""))
+                    if not out["state"]:
+                        out["state"] = str(d.get("band_state", "") or "")
+            out["supported"] = self._parse_bands(c.get("tz_lte_bands"))
+            return out
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
 
@@ -1800,6 +1916,13 @@ class _Handler(BaseHTTPRequestHandler):
         return {"ok": bool(hits), "hits": hits[:50], "tried": paths}
 
     def _dev_band(self, b):
+        """Apply a band lock, then READ IT BACK and report what the device says.
+
+        The firmware answers an empty/odd body on some builds, which the generic
+        _ok() would call a success; so a write only counts as done when
+        TZ_GET_LOCK_BAND then reports exactly the requested set. The reply is
+        passed through, so a refusal is visible instead of silent.
+        """
         try:
             from zlts20.goforms import Writes
             w = Writes(self.state.logged_client())
@@ -1807,11 +1930,27 @@ class _Handler(BaseHTTPRequestHandler):
             if op == "get":
                 return {"ok": True, "result": w.get_lock_band()}
             if op == "clear":
+                want = []
                 res = w.set_lock_band(band_state="0")
             else:
+                want = sorted({int(x) for x in
+                               re.split(r"[^0-9]+", b.get("band_list", "") or "")
+                               if x})
+                if not want:
+                    return {"ok": False, "error": "tick at least one band"}
                 res = w.set_lock_band(band_state="1",
-                                      band_list=(b.get("band_list", "") or "").strip())
-            return {"ok": self._ok(res), "result": res}
+                                      band_list=",".join(str(x) for x in want))
+            after = {}
+            try:
+                g = w.get_lock_band()
+                if isinstance(g, dict):
+                    after = {"locked": self._parse_bands(g.get("band_list", "")),
+                             "state": str(g.get("band_state", "") or "")}
+            except Exception:  # noqa: BLE001
+                pass
+            verified = bool(after) and set(after.get("locked") or []) == set(want)
+            return {"ok": self._ok(res), "result": res, "after": after,
+                    "verified": verified, "reply": str(res)[:220]}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
 
@@ -1910,26 +2049,28 @@ class _Handler(BaseHTTPRequestHandler):
                 if transport == "adb":
                     res = shmod.enable_adb(c, st.device_host)
                     if not res["adb_open"]:
-                        return {"ok": False, "needs_reboot": res.get("needs_reboot"),
-                                "error": res.get("error") or "adbd enabled but port 5555 not listening"}
+                        return self._shell_fallback({
+                            "ok": False, "needs_reboot": res.get("needs_reboot"),
+                            "error": res.get("error") or "adbd enabled but port 5555 not listening"})
                     sh = shmod.open_shell(st.device_host, "adb")
                     banner = sh.exec("uname -a; id")
                     st.shell, st.shell_transport = sh, "adb"
                     return {"ok": True, "transport": "adb", "banner": banner}
                 res = shmod.enable_shell(c, st.device_host, ssh=(transport == "ssh"))
                 if not res["flagged"]:
-                    return {"ok": False, "error": res["error"]}
+                    return self._shell_fallback({"ok": False, "error": res["error"]})
                 open_t = "ssh" if (transport == "ssh" and res["ssh_open"]) else (
                     "telnet" if res["telnet_open"] else "")
                 if not open_t:
-                    return {"ok": False, "needs_reboot": res["needs_reboot"],
-                            "error": "daemon enabled but port not listening"}
+                    return self._shell_fallback({
+                        "ok": False, "needs_reboot": res["needs_reboot"],
+                        "error": "daemon enabled but port not listening"})
                 sh = shmod.open_shell(st.device_host, open_t, password=pw)
                 banner = sh.exec("") if open_t == "telnet" else sh.exec("uname -a; id")
                 st.shell, st.shell_transport = sh, open_t
                 return {"ok": True, "transport": open_t, "banner": banner}
             except Exception as e:  # noqa: BLE001
-                return {"ok": False, "error": str(e)}
+                return self._shell_fallback({"ok": False, "error": str(e)})
 
     def _shell_reboot(self, b):
         st = self.state
@@ -2014,6 +2155,86 @@ class _Handler(BaseHTTPRequestHandler):
                 return {"ok": True, "out": sh.exec(data)}
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": str(e)}
+
+    def _device_discover(self, b=None):
+        """Find the unit on any local subnet, profile it, and retarget the app.
+
+        The unit may not be at 192.168.1.1 (an engineer can change the LAN IP,
+        and a USB unit sits on a different subnet), so probe every local subnet
+        gateway + the common CPE IPs instead of assuming one address.
+        """
+        from zlts20 import discover as disc
+        b = b or {}
+        source = (b.get("source") or "").strip() or None
+        target = (b.get("host") or "").strip() or None
+        link = (b.get("link") or "").strip() or None
+        if link == "any":
+            link = None
+        try:
+            prof = disc.profile(target, source_ip=source, timeout=6.0,
+                                link=link, budget=25.0)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+        with self.state.lock:
+            if prof.host and prof.host != self.state.device_host:
+                self._shell_close_locked()
+                self.state.device_host = prof.host
+            hosts = getattr(self.state, "device_hosts", None)
+            if hosts is None:
+                hosts = self.state.device_hosts = []
+            if prof.host and prof.host not in hosts:
+                hosts.append(prof.host)
+        return {"ok": True, "host": prof.host, "link": link or "any",
+                "profile": prof.as_dict(),
+                "summary": {"transport": prof.shell_transport or "none",
+                            "login": prof.shell_login, "nv": prof.nv_cmd,
+                            "model": prof.model, "firmware": prof.firmware,
+                            "web": prof.web_endpoint, "locked": prof.locked,
+                            "notes": prof.notes}}
+
+    def _shell_enter(self, b=None):
+        """Any-means root shell: an existing daemon first, else enable a native
+        one and reboot. Nothing is uploaded (see zlts20/discover.py)."""
+        from zlts20 import discover as disc
+        with self.state.lock:
+            self._shell_close_locked()
+            try:
+                sh, transport, login, meta = disc.ensure_shell(
+                    self.state.device_host, password=self.state.password)
+                banner = sh.exec("uname -a; id")
+                if meta["host"] and meta["host"] != self.state.device_host:
+                    self.state.device_host = meta["host"]
+                    if meta["host"] not in self.state.device_hosts:
+                        self.state.device_hosts.append(meta["host"])
+                self.state.shell, self.state.shell_transport = sh, transport
+                return {"ok": True, "transport": transport, "login": login,
+                        "bootstrapped": meta["bootstrapped"],
+                        "steps": meta["steps"], "banner": banner}
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "error": str(e)}
+
+    def _shell_open_discovered(self, reason: str):
+        """Last-resort connect with NO web login: discovery tries the bundled
+        telnetd (23), stock telnet (4719) with known creds, ssh (legacy kex) and
+        adb. Covers units whose web API refuses, and shells already listening."""
+        from zlts20 import discover as disc
+        st = self.state
+        try:
+            sh, transport, login = disc.open_shell(st.device_host, timeout=6.0)
+            banner = sh.exec("uname -a; id")
+            st.shell, st.shell_transport = sh, transport
+            return {"ok": True, "transport": transport, "login": login,
+                    "banner": banner, "discovered": True}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": reason, "discovery": str(e)}
+
+    def _shell_fallback(self, fail: Dict):
+        """Return a discovery result if it worked, else the original failure."""
+        got = self._shell_open_discovered(fail.get("error", ""))
+        if got.get("ok"):
+            return got
+        fail["discovery"] = got.get("discovery", "")
+        return fail
 
     def _device_candidates(self):
         """Known/likely device IPs with a live check, for the device switcher.
@@ -2110,12 +2331,29 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 pass
 
+    def _offline_reading(self, host: str, why: str) -> Dict:
+        """Answer from the saved reading when the unit cannot be reached.
+
+        A unit can be powered down or on a link that is not up; showing the last
+        reading it did provide (clearly marked, and per device) beats an empty
+        page, as long as it is never presented as live.
+        """
+        saved = _saved_reading(host, "unlock")
+        if not saved:
+            return {"ok": False, "live": False, "host": host, "error": why}
+        data = dict(saved.get("data") or {})
+        data.update({"ok": False, "live": False, "cached": True, "host": host,
+                     "cached_at": saved.get("ts"), "error": why})
+        return data
+
     def _unlock_op(self, do: bool):
         """Open a short-lived root shell and read (or clear) the SIM lock.
 
         Self-contained one-click op: it opens its own telnet root shell so it
         works without the interactive Shell page being connected, and closes it
         after. Credentials and lock keys are the device's own (family-safe).
+        Successful reads are saved per device, so an offline unit still shows
+        its last known state (marked), never another unit's.
         """
         from zlts20 import simunlock
         st = self.state
@@ -2125,16 +2363,24 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             port = shmod.first_open(host, shmod.TELNET_PORTS)
             if not port:
-                return {"error": "telnet shell not reachable on the router "
-                        "(open the Shell page and connect/enable it first)"}
+                return self._offline_reading(
+                    host, "telnet shell not reachable on " + host
+                    + " (open the Shell page and connect/enable it first)")
             sh = shmod.open_shell(host, "telnet", username="admin", password=pw)
             sh.exec("", settle=0.4)  # swallow the login banner
             probe = sh.exec("id -u", settle=0.6)
             if "0" not in probe:
-                return {"error": "logged in but not root (check the admin password)"}
-            return simunlock.unlock(sh) if do else simunlock.read_status(sh)
+                return self._offline_reading(
+                    host, "logged in but not root on " + host
+                    + " (check the admin password)")
+            res = simunlock.unlock(sh) if do else simunlock.read_status(sh)
+            if isinstance(res, dict) and not res.get("error"):
+                _save_reading(host, "unlock", res)
+            out = dict(res or {})
+            out.update({"live": True, "host": host})
+            return out
         except Exception as e:  # noqa: BLE001
-            return {"error": str(e)}
+            return self._offline_reading(host, str(e))
         finally:
             try:
                 if sh:

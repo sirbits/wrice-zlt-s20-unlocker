@@ -149,6 +149,44 @@ def cmd_onbox(args) -> int:
     return 0
 
 
+def cmd_discover(args) -> int:
+    """Self-discovery: find the unit at any IP and profile it.
+
+    --target pins an IP; otherwise each local subnet's gateway plus the common
+    CPE IPs are probed (LAN / Wi-Fi / USB-RNDIS), so a unit whose LAN IP was
+    changed is still found. --enter gets a root shell by any means (an existing
+    daemon, else a native one enabled + one reboot - nothing is uploaded) and
+    --unlock clears whatever lock flags the unit turns out to have.
+    """
+    from . import discover as disc
+
+    target = getattr(args, "target", None)
+    source = getattr(args, "source", None)
+    link = getattr(args, "link", None) or None
+    if link == "any":
+        link = None
+    if getattr(args, "enter", False) or getattr(args, "unlock", False):
+        sh, transport, login, meta = disc.ensure_shell(
+            target, password=args.password or os.environ.get("ZLT_PASSWORD"),
+            source_ip=source, link=link)
+        out = {"host": meta["host"], "transport": transport, "login": login,
+               "bootstrapped": meta["bootstrapped"], "steps": meta["steps"]}
+        try:
+            nv = disc.find_nv(sh)
+            out["nv"] = nv
+            if getattr(args, "unlock", False) and nv:
+                keys, locked = disc.scan_locks(sh, nv)
+                out["locks"] = {"keys": keys, "locked": locked}
+                out["unlock"] = disc.unlock(sh, nv, keys)
+        finally:
+            sh.close()
+        print(json.dumps(out, indent=2))
+        return 0
+    prof = disc.profile(target, source_ip=source, timeout=8.0, link=link)
+    print(json.dumps(prof.as_dict(), indent=2))
+    return 0
+
+
 def cmd_config(args) -> int:
     """Offline config.bin tools (decode / encode / point-acs). No device I/O.
 
@@ -256,6 +294,15 @@ def build_parser() -> argparse.ArgumentParser:
     opl = osub.add_parser("pull", help="pull a file off the device via bundled-busybox httpd")
     opl.add_argument("remote"); opl.add_argument("local")
     ob.set_defaults(func=cmd_onbox)
+
+    di = sub.add_parser("discover", help="find the unit at any IP, then profile it")
+    di.add_argument("--target", default=None, help="pin an IP instead of auto-finding")
+    di.add_argument("--source", default=None, help="bind to this local IP (two units on one subnet)")
+    di.add_argument("--link", default="any", choices=["any", "wifi", "lan", "usb"],
+                    help="narrow to one link (default: every local link)")
+    di.add_argument("--enter", action="store_true", help="get a root shell by any means (may reboot once)")
+    di.add_argument("--unlock", action="store_true", help="enter, then clear discovered lock flags")
+    di.set_defaults(func=cmd_discover)
 
     return p
 

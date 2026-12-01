@@ -413,17 +413,116 @@ def open_shell(host: str, transport: str = "telnet", *, password: str = "",
         port = first_open(host, ADB_PORTS) or ADB_PORT
         return adb.AdbShell(host, port=port)
     if transport == "ssh":
-        import paramiko  # optional dependency
-        port = first_open(host, SSH_PORTS) or SSH_PORT
-        cli = paramiko.SSHClient()
-        cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        cli.connect(host, port=port, username=username, password=password,
-                    timeout=6, allow_agent=False, look_for_keys=False)
-        return _ParamikoShell(cli)
+        # connect_ssh re-enables the old dropbear's legacy algorithms; the plain
+        # paramiko.SSHClient path failed live on 8357 with "no acceptable kex".
+        return connect_ssh(host, username=username, password=password)
     port = first_open(host, TELNET_PORTS) or TELNET_PORT
     t = TelnetShell(host, port=port)
     t.connect(username=username, password=password)
     return t
+
+
+# -- ssh transport (legacy dropbear) ---------------------------------------
+
+# The S20 family ships dropbear v2016.x, which offers only legacy SHA-1 kex,
+# ssh-rsa host keys, CBC ciphers and hmac-sha1 - all blocked by modern paramiko.
+LEGACY_KEX = ("diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1",
+              "diffie-hellman-group1-sha1")
+LEGACY_HOSTKEYS = ("ssh-rsa", "ssh-dss")
+LEGACY_CIPHERS = ("aes128-ctr", "aes128-cbc", "3des-cbc")
+LEGACY_DIGESTS = ("hmac-sha1", "hmac-sha2-256")
+
+
+def _prefer_legacy(t) -> None:
+    """Prepend each legacy algorithm ONE AT A TIME.
+
+    paramiko's setter validates the whole list and raises on any name it does
+    not implement, which would wipe the attempt; doing them individually keeps
+    whichever names this paramiko build actually supports (same trick as the
+    GUI's /ws/ssh bridge, which was the fix for "no acceptable kex" on 8357).
+    """
+    try:
+        so = t.get_security_options()
+    except Exception:  # noqa: BLE001
+        return
+    for attr, names in (("kex", LEGACY_KEX), ("key_types", LEGACY_HOSTKEYS),
+                        ("ciphers", LEGACY_CIPHERS), ("digests", LEGACY_DIGESTS)):
+        for n in reversed(names):
+            try:
+                cur = list(getattr(so, attr))
+                if n not in cur:
+                    setattr(so, attr, tuple([n] + cur))
+            except Exception:  # noqa: BLE001
+                pass
+
+
+class _TransportShell:
+    """exec() over one paramiko Transport, for the old dropbear."""
+
+    def __init__(self, transport):
+        self.t = transport
+
+    def exec(self, cmd: str, settle: float = 0.0) -> str:
+        ch = self.t.open_session(timeout=8)
+        try:
+            ch.exec_command(cmd)
+            out = bytearray()
+            deadline = time.time() + 12.0
+            while time.time() < deadline:
+                try:
+                    b = ch.recv(65535)
+                except socket.timeout:
+                    break
+                if not b:
+                    break
+                out += b
+            return out.decode("utf-8", "replace")
+        finally:
+            try:
+                ch.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def close(self) -> None:
+        try:
+            self.t.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def connect_ssh(host: str, *, port: Optional[int] = None, username: str = "root",
+                password: str = "", timeout: float = 8.0,
+                source_ip: Optional[str] = None):
+    """Connect to the device's dropbear with legacy algorithms re-enabled.
+
+    Works on box1/box2 (stock dropbear, 8357) and on a stripped unit's native
+    /dropbear once `dropbear_enable=y` starts it - no payload needed. Headless
+    units usually allow passwordless root, so none-auth is tried first.
+    Raises on failure. Needs paramiko (optional dependency).
+    """
+    import paramiko  # optional dependency
+
+    port = port or first_open(host, SSH_PORTS) or SSH_PORT
+    src = (source_ip, 0) if source_ip else None
+    sock = socket.create_connection((host, port), timeout, source_address=src)
+    try:
+        t = paramiko.Transport(sock, disabled_algorithms={})
+    except TypeError:  # very old paramiko: no disabled_algorithms kw
+        t = paramiko.Transport(sock)
+    _prefer_legacy(t)
+    t.start_client(timeout=timeout)
+    authed = False
+    try:
+        t.auth_none(username)
+        authed = True
+    except Exception:  # noqa: BLE001 - server wants a password
+        if password:
+            t.auth_password(username, password)
+            authed = True
+    if not authed:
+        t.close()
+        raise RuntimeError("ssh auth failed (pass --shell-pass)")
+    return _TransportShell(t)
 
 
 class _ParamikoShell:
