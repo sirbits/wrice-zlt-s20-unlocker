@@ -657,19 +657,40 @@ _FIRMWARE = r"""<div class="wrap">
 <div class="row" style="justify-content:space-between;margin:22px 0 12px">
 <h1 style="margin:0">Firmware <span class="tag" id="host" style="vertical-align:middle">...</span></h1>
 <div class="row stoolbar"><button class="pri" onclick="fwList()">List partitions</button>
-<button id="btnDumpAll" onclick="fwDump('')" disabled>Dump all to Desktop</button></div></div>
+<button id="btnBackup" onclick="fwBackup()" disabled title="pull every partition + write manifest.json with sizes/md5/identity">Back up all + manifest</button>
+<button id="btnDumpAll" onclick="fwDump('')" disabled>Dump all (base64)</button></div></div>
 <div class="sub" style="margin:0 0 8px"><span id="fwconn" class="mut">root shell: not connected</span><span id="fwst"></span></div>
-<div class="card pad0" style="padding:0;margin-top:6px"><table id="fwtbl" data-keep><tr><td class="sub" style="padding:16px">List partitions to begin. This opens a root shell on the device (connect it in Shell first if it needs a login), reads <code>/proc/mtd</code>, and streams each partition out as base64 to your Desktop.</td></tr></table></div>
+<div class="card pad0" style="padding:0;margin-top:6px"><table id="fwtbl" data-keep><tr><td class="sub" style="padding:16px">List partitions to begin. This opens a root shell on the device (connect it in Shell first if it needs a login), reads <code>/proc/mtd</code>, and pulls each partition over TFTP to your Desktop. <b>Back up all + manifest</b> also verifies sizes + md5 and writes a <code>manifest.json</code> a restore/cross-flash can validate against.</td></tr></table></div>
+
+<div class="card" style="margin-top:16px;border:1px solid var(--bad,#c0392b)">
+<div class="cardhead"><h3 style="margin:0">Flash a partition <span class="pill" style="background:#c0392b;color:#fff">UNTESTED</span></h3></div>
+<div class="sub" style="background:rgba(192,57,43,.12);border:1px solid #c0392b;border-radius:6px;padding:10px;margin:8px 0">
+<b>UNTESTED - destructive.</b> Writing a partition can brick the unit and the write path has <b>not been run against a live device yet</b>. It always backs up the target partition first (to <code>Desktop/zlts20-firmware/preflash</code>) and refuses if that backup fails. Bootloader-class partitions (zloader/uboot) are refused unless you tick the sensitive override, and should be flashed last. For a cross-flash, point at box1's <code>manifest.json</code> so layout/hw are checked first. Keep a TFTP u-boot recovery path ready (see docs).</div>
+<div class="fgrid c3">
+<div class="field"><label>Target partition</label><select id="fl_dev"><option value="">List partitions first</option></select></div>
+<div class="field full"><label>Local image path</label><input id="fl_img" placeholder="C:\Users\...\Desktop\zlts20-firmware\mtd5_rootfs.bin"></div>
+<div class="field full"><label>Manifest for cross-flash check (optional)</label><input id="fl_man" placeholder="...\zlts20-firmware\manifest.json (box1 backup)"></div>
+</div>
+<div class="row" style="gap:16px;margin:8px 0;flex-wrap:wrap">
+<label class="mut"><input type="checkbox" id="fl_confirm"> I understand this replaces everything on this partition</label>
+<label class="mut"><input type="checkbox" id="fl_sens"> allow bootloader-class (sensitive) partition</label>
+<label class="mut"><input type="checkbox" id="fl_force"> force (partial / size or layout mismatch)</label></div>
+<div class="row" style="gap:8px"><button onclick="fwFlash(true)">Preflight check</button>
+<button class="danger" onclick="fwFlash(false)">Flash (destructive)</button><span id="fl_st" class="hint"></span></div>
+<pre id="fl_out" class="scroll" style="font:12px var(--mono);margin-top:10px;white-space:pre-wrap"></pre></div>
 </div>
 <script>
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
 function setFwConn(on){var p=document.getElementById('fwconn');p.textContent=on?'root shell: ready':'root shell: not connected';p.style.color=on?'var(--ok)':'var(--muted)';
-  document.getElementById('btnDumpAll').disabled=!on;}
+  document.getElementById('btnDumpAll').disabled=!on;document.getElementById('btnBackup').disabled=!on;}
 async function ensureLineShell(){
   // Prefer ADB (root, no password); fall back to telnet (may hit TZ login).
   var d=await post('/api/shell/open',{transport:'adb'});
   if(!d.ok)d=await post('/api/shell/open',{transport:'telnet'});
   setFwConn(d.ok);return d.ok;}
+function fillFlashDevs(parts){var s=document.getElementById('fl_dev');s.innerHTML='';
+  parts.forEach(function(p){var o=document.createElement('option');o.value=p.dev;
+    o.textContent=p.dev+'  '+p.name+'  ('+(p.size/1024).toFixed(0)+' KB)';s.appendChild(o);});}
 async function fwList(){var s=document.getElementById('fwst');s.textContent=' opening root shell...';
   if(!await ensureLineShell()){s.innerHTML=' <span class=bad>could not open a root shell - connect it on the Shell page first (it may need a login)</span>';return;}
   s.textContent=' reading /proc/mtd...';var d=await post('/api/fw/list',{});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}
@@ -677,12 +698,31 @@ async function fwList(){var s=document.getElementById('fwst');s.textContent=' op
   s.textContent=' '+d.parts.length+' partitions';var t='<tr><th>Device</th><th>Name</th><th>Size</th><th></th></tr>';
   d.parts.forEach(function(p){t+='<tr><td><code>'+p.dev+'</code></td><td>'+p.name+'</td><td>'+(p.size/1024).toFixed(0)+' KB</td>'+
     '<td><button onclick="fwDump(\''+p.dev+'\')">Dump</button></td></tr>';});
-  document.getElementById('fwtbl').innerHTML=t;}
+  document.getElementById('fwtbl').innerHTML=t;fillFlashDevs(d.parts);}
 async function fwDump(dev){var s=document.getElementById('fwst');
   if(!await ensureLineShell()){s.innerHTML=' <span class=bad>no root shell</span>';return;}
-  s.textContent=' dumping '+(dev||'all')+' (base64 stream, can be slow)...';
+  s.textContent=' dumping '+(dev||'all')+' over TFTP...';
   var d=await post('/api/fw/dump',{dev:dev});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}
   s.innerHTML=' <span class=ok>saved to Desktop: '+d.result.map(function(r){return r.error?(r.dev+' ERR'):(r.dev+' '+(r.bytes/1024).toFixed(0)+'KB');}).join(', ')+'</span>';}
+async function fwBackup(){var s=document.getElementById('fwst');
+  if(!await ensureLineShell()){s.innerHTML=' <span class=bad>no root shell</span>';return;}
+  s.textContent=' backing up every partition + verifying (this can take a while)...';
+  var d=await post('/api/fw/backup',{});if(d.error){s.innerHTML=' <span class=bad>'+d.error+'</span>';return;}
+  var bad=(d.results||[]).filter(function(r){return r.error||(r.verify&&(r.verify.md5_ok===false||r.verify.size_ok===false));});
+  s.innerHTML=(d.ok?' <span class=ok>backup OK':' <span class=bad>backup finished WITH ISSUES')+
+    ' - '+(d.results||[]).length+' partitions, manifest: '+(d.manifest_path||'')+(bad.length?(' | check: '+bad.map(function(r){return r.dev;}).join(',')):'')+'</span>';}
+function flBool(id){return document.getElementById(id).checked;}
+async function fwFlash(preview){var st=document.getElementById('fl_st'),out=document.getElementById('fl_out');
+  var dev=document.getElementById('fl_dev').value,img=document.getElementById('fl_img').value.trim();
+  if(!dev||!img){st.innerHTML=' <span class=bad>pick a target partition and image path</span>';return;}
+  if(!preview&&!confirm('FLASH '+dev+' with '+img+'?\nThis is UNTESTED and destructive. The target partition is backed up first.'))return;
+  if(!await ensureLineShell()){st.innerHTML=' <span class=bad>no root shell</span>';return;}
+  st.textContent=preview?' running preflight...':' flashing (backing up first)...';
+  var d=await post('/api/fw/flash',{dev:dev,path:img,manifest:document.getElementById('fl_man').value.trim(),
+    preview:preview,confirm:flBool('fl_confirm'),allow_sensitive:flBool('fl_sens'),force:flBool('fl_force')});
+  out.textContent=JSON.stringify(d,null,2);
+  st.innerHTML=d.ok?(' <span class=ok>'+(preview?'preflight ok - review, then Flash':'flash + readback verify OK')+'</span>')
+    :(' <span class=bad>'+(d.error||'failed')+'</span>');}
 fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').textContent=d.host);
 // Opening this view should put us ready to work: auto-open the root shell if it
 // is not already up, so the user does not have to go to the Shell tab first.
@@ -930,11 +970,18 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code, body, ctype="text/html; charset=utf-8"):
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        # The browser aborts slow requests (e.g. a TFTP pull that overran the
+        # fetch timeout); that shows up as WinError 10053 / broken pipe while we
+        # write the response. It is harmless, so swallow it instead of letting
+        # the worker thread dump a traceback.
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
 
     def _json(self, obj, code=200):
         self._send(code, json.dumps(obj).encode("utf-8"), "application/json")
@@ -1442,6 +1489,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._fw_list())
         elif p == "/api/fw/dump":
             self._json(self._fw_dump(b))
+        elif p == "/api/fw/backup":
+            self._json(self._fw_backup(b))
+        elif p == "/api/fw/flash":
+            self._json(self._fw_flash(b))
         elif p == "/api/tr069/queue":
             self._json(self._tr069_queue(b))
         elif p == "/api/tr069/clear":
@@ -2233,6 +2284,90 @@ class _Handler(BaseHTTPRequestHandler):
                     r.update({"dev": p["dev"], "name": p.get("name", "")})
                     results.append(r)
                 return {"ok": any(r.get("ok") for r in results), "dir": out_dir, "result": results}
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "error": str(e)}
+
+    def _fw_backup(self, b):
+        """Full backup: pull every partition over TFTP, verify, write manifest.
+
+        Reuses the binary-safe TFTP _pull so it works on box1 (LAN) and box2
+        (USB-RNDIS) alike. Verification (size + on-device md5) and the manifest
+        are what make a later restore/cross-flash safe.
+        """
+        st = self.state
+        with st.lock:
+            if not st.shell:
+                return {"ok": False, "error": "connect the shell first"}
+            lan = self._lan_ip()
+            if not lan or lan.startswith("127."):
+                return {"ok": False, "error": "no LAN route for TFTP (connect over WiFi/LAN, not USB-only)"}
+            try:
+                from zlts20 import firmware as fw
+                out_dir = os.path.join(os.path.expanduser("~"), "Desktop", "zlts20-firmware")
+                pull = lambda dev, out: self._pull(st.shell, dev, out)  # noqa: E731
+                return fw.backup_all(st.shell, out_dir, pull)
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "error": str(e)}
+
+    def _fw_flash(self, b):
+        """Flash one partition (DESTRUCTIVE), or preflight-check it.
+
+        Guards, in order: explicit confirm, LAN/TFTP route, optional manifest
+        compatibility (layout/hw) vs the live unit, and the size/sensitive
+        checks inside firmware.flash_partition. ``preview=True`` runs every
+        check and writes nothing.
+        """
+        st = self.state
+        dev = (b.get("dev") or "").strip()
+        path = (b.get("path") or "").strip()
+        preview = bool(b.get("preview"))
+        confirm = bool(b.get("confirm"))
+        force = bool(b.get("force"))
+        allow_sensitive = bool(b.get("allow_sensitive"))
+        manifest_path = (b.get("manifest") or "").strip()
+        if not dev or not path:
+            return {"ok": False, "error": "need target dev and local image path"}
+        if not os.path.isfile(path):
+            return {"ok": False, "error": "image not found: %s" % path}
+        with st.lock:
+            if not st.shell:
+                return {"ok": False, "error": "connect the shell first"}
+            lan = self._lan_ip()
+            if not lan or lan.startswith("127."):
+                return {"ok": False, "error": "no LAN route for TFTP (connect over WiFi/LAN, not USB-only)"}
+            try:
+                from zlts20 import firmware as fw
+                parts = fw.read_mtd(st.shell)
+                compat = None
+                if manifest_path:
+                    if not os.path.isfile(manifest_path):
+                        return {"ok": False, "error": "manifest not found: %s" % manifest_path}
+                    compat = fw.check_compat(parts, fw.load_manifest(manifest_path))
+                    if not compat.get("compatible") and not force:
+                        return {"ok": False, "error": "cross-flash layout mismatch; refused",
+                                "compat": compat}
+                tgt = next((p for p in parts if p["dev"] == dev), None)
+                info = {"dev": dev, "name": (tgt or {}).get("name", ""),
+                        "part_size": (tgt or {}).get("size"),
+                        "image_size": os.path.getsize(path),
+                        "sensitive": fw.is_sensitive((tgt or {}).get("name", "")),
+                        "compat": compat, "lan": lan}
+                if preview:
+                    info["ok"] = True
+                    info["note"] = "preflight only; nothing written"
+                    return info
+                if not confirm:
+                    return {"ok": False, "error": "flashing is destructive: set the "
+                            "'I understand this replaces everything' confirm first",
+                            "preflight": info}
+                # Pre-flash backup is mandatory and enforced in firmware: it
+                # saves the target partition to the backup dir before any write.
+                backup_dir = os.path.join(os.path.expanduser("~"), "Desktop",
+                                          "zlts20-firmware", "preflash")
+                pull = lambda d, out: self._pull(st.shell, d, out)  # noqa: E731
+                return fw.flash_partition(st.shell, dev, path, host_ip=lan,
+                                          backup_pull=pull, backup_dir=backup_dir,
+                                          force=force, allow_sensitive=allow_sensitive)
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": str(e)}
 

@@ -26,6 +26,7 @@ for large files that raw telnet streaming truncates.
 
 from __future__ import annotations
 
+import re
 import time
 import urllib.request
 from typing import Dict, List, Optional
@@ -227,11 +228,23 @@ def push_file(sh, serve_url: str, remote_path: str, *, timeout: float = 25.0) ->
     return {"ok": ok, "remote": remote_path, "listing": size, "out": out.strip()[-300:]}
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
 def list_dir(sh, path: str = "/") -> Dict:
-    """List a device directory (ls -la). Returns raw lines for the file browser."""
+    """List a device directory (ls -la). Returns raw lines for the file browser.
+
+    The device's ``ls`` colorizes output (busybox honours LS_COLORS / a
+    ``--color`` alias), which wraps each name in ANSI escapes. Left in, those
+    escapes both garble the display and corrupt the path a Download sends back
+    (so the TFTP pull then times out), so strip them before parsing. We also ask
+    for no color, belt and braces.
+    """
     import posixpath
     path = path or "/"
-    raw = _cap(sh, "ls -la '%s' 2>&1" % path, settle=0.8)
+    raw = _cap(sh, "ls -la --color=never '%s' 2>/dev/null || ls -la '%s' 2>&1"
+               % (path, path), settle=0.8)
+    raw = _ANSI.sub("", raw)
     entries = []
     for ln in raw.splitlines():
         ln = ln.rstrip()

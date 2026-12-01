@@ -91,8 +91,8 @@ Also present in the webroot as diagnostic exports:
 ## Cross-flashing box1's webUI/firmware onto box2
 
 Hardware is identical (same ZX297520V3, same MTD map) and both use the same
-`/reqproc/proc_post` + `goformId` backend, so box1's webUI would very likely run
-on box2. Caveats (why "works fine without problem" is not guaranteed):
+`/reqproc/proc_post` + `goformId` backend, so box1's webUI/firmware runs on box2.
+Caveats (why "works fine without problem" is not guaranteed):
 - `/etc_ro/web` is **read-only** (baked into rootfs/imagefs, mtd4/mtd5) - a
   "webUI flash" means reflashing that partition, not copying a folder.
 - The webUI is coupled to the backend's **login/CSRF** scheme (box2 sha256-wraps
@@ -101,7 +101,54 @@ on box2. Caveats (why "works fine without problem" is not guaranteed):
   backend handlers.
 - Safe route: flash box1's **matching partitions** (web + its paired backend) or
   the full box1 firmware - fully hardware-compatible since the SoC/flash match.
-  Back up box2's partitions first (TFTP dump via the pushed busybox).
+
+### Procedure (what the tool does; `firmware.py` + Firmware page)
+
+> The flash path is implemented and guarded but **UNTESTED on a live unit**.
+> Treat it as untested until it has written a real device and booted. Never
+> flash a unit you cannot recover over u-boot/USB.
+
+1. **Back up box1** (the source) and **box2** (the target), each with
+   `Back up all + manifest`: this pulls every partition over TFTP, checks each
+   on-disk size against `/proc/mtd`, compares an on-device md5 (over the clean
+   `mtdblock`) to the local file, and writes `manifest.json`
+   (dev/name/size/erasesize + md5 + hw/fw identity). A restore can only validate
+   against a manifest, so this is the first step, not optional.
+2. **Compatibility check.** Before any write, `check_compat(target_mtd, box1_manifest)`
+   requires the **MTD layout to match** (same devs + sizes) and surfaces hw/name
+   differences as warnings. A layout mismatch is refused (no force override in
+   the GUI makes layout mismatch safe; it only exists for partial images).
+3. **Mandatory pre-flash backup.** `flash_partition` saves the exact partition it
+   is about to overwrite to `Desktop/zlts20-firmware/preflash/` and verifies its
+   size **before erasing**. If that backup fails, the write aborts. There is no
+   code path that flashes without a backup.
+4. **Write + verify.** The image is pushed to the unit over TFTP GET (device
+   pulls from us), md5-checked on the device, then `flash_erase` + `nandwrite -p`
+   (or `dd` to `mtdblock` if nandwrite is absent). The first image-length bytes
+   are read back and md5-compared; `ok` is true only on a match. An image larger
+   than the partition is always refused; a smaller one needs `force`.
+5. **Order: bootloaders last.** zloader/uboot/fota are `SENSITIVE_PARTS`; they are
+   refused unless the sensitive override is set and should be written **last** so
+   a failure mid-run still leaves a bootable loader. Prefer to **skip** uboot/zloader
+   entirely on a cross-flash: box1 and box2 share the SoC, so box2's own loader
+   already boots box1's rootfs/imagefs. Reflash a loader only if a specific
+   feature needs it, and only with a recovery cable attached.
+
+### Recovery path (if a flash leaves it unbootable)
+
+- **u-boot TFTP recovery.** These ZX297520V3 boards carry a u-boot that can pull
+  an image over the serial console / USB-dload. If the rootfs/imagefs flash is
+  bad but uboot/zloader are intact (the reason they flash last / are skipped),
+  recover from the u-boot prompt: set the board/server IP, `tftpboot` the good
+  image into RAM, then `nand erase` + `nand write` the partition, using the
+  `preflash` backup from step 3 as the known-good image. (Exact u-boot commands
+  are board-specific; capture them from the live console before relying on them.)
+- **If uboot/zloader themselves are bad**, recovery needs the SoC USB download
+  mode (ZTE/UNISOC-style `dload`) or JTAG - which is exactly why the tool refuses
+  them by default and flashes them last. Do not flash a loader without that path
+  proven.
+- Every write leaves the original partition in `Desktop/zlts20-firmware/preflash/`;
+  re-flashing that file restores the prior state.
 
 ## Getting a shell per box, and the NATIVE bootstrap (no upload)
 
