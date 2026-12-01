@@ -77,9 +77,10 @@
     background:#ffffff;
     border:1px solid rgba(0,0,0,.06);
   }
-  /* 38px rail + 6px padding on each side = 44; the 6px grid gap stays clear */
-  #backl{left:0; right:44px; border-radius:var(--rad) 0 0 var(--rad)}
-  #backr{right:0; width:44px; border-radius:0 var(--rad) var(--rad) 0}
+  /* The rail panel is rail + outer padding wide; the main panel stops one
+     more --gap short of it, so the grid gap between them is left unpainted. */
+  #backl{left:0; right:calc(var(--rail) + 2*var(--gap)); border-radius:var(--rad) 0 0 var(--rad)}
+  #backr{right:0; width:calc(var(--rail) + var(--gap)); border-radius:0 var(--rad) var(--rad) 0}
   :root[data-theme="dark"] .back{
     background:linear-gradient(160deg,#20252d 0%,#181c22 54%,#14171c 100%);
     border-color:rgba(255,255,255,.16);
@@ -95,7 +96,7 @@
     /* lit top edge, shaded bottom inside, crisp outer hairline, deep lift */
     box-shadow:inset 0 1px 0 var(--glint),inset 0 -20px 34px -22px rgba(96,120,156,.20),
                inset 0 0 0 1px rgba(255,255,255,.55),
-               0 0 0 1px var(--edge),var(--shadow);
+               0 0 0 1px var(--edge);
     display:flex; flex-direction:column; overflow:hidden;
   }
   /* specular streak: the one highlight that makes a pane read as glass */
