@@ -329,7 +329,7 @@ button.danger{color:var(--bad);border-color:#e7c3ba}button.danger:hover{backgrou
 button:disabled{opacity:.4;cursor:default}
 input,select,textarea{border:1px solid var(--line2);border-radius:8px;padding:7px 11px;background:var(--panel);color:var(--ink);font-size:13px}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accentdim)}
-input{min-width:150px}input::placeholder,textarea::placeholder{color:#b1a596}
+input:not([type=checkbox]):not([type=radio]){min-width:150px}input::placeholder,textarea::placeholder{color:#b1a596}
 label{font-size:11px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.6px}
 pre{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:13px;
 font:12.5px/1.5 var(--mono);white-space:pre-wrap;word-break:break-word;overflow:auto}
