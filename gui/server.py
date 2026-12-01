@@ -168,7 +168,8 @@ def _page(title: str, body: str, dev: str = "") -> bytes:
         return ' class="on"' if k else ''
     side = ('<aside class="side"><div class="side-brand">wrice<span>ZLT S20</span></div>'
             '<div class="side-dev"><label style="font-size:9px;color:var(--muted);letter-spacing:1px">DEVICE</label>'
-            '<select id="devsel" onchange="switchDev(this.value)" title="Target device"></select></div>'
+            '<select id="devsel" onchange="switchDev(this.value)" title="Target device"></select>'
+            '<button onclick="populate()" title="Re-scan local links" style="margin-top:4px;width:100%;font-size:10px;padding:3px 6px">refresh list</button></div>'
             '<nav><a href="/device"%s>Device</a><a href="/unlock"%s>Unlock</a>'
             '<a href="/shell"%s>Shell</a><a href="/fs"%s>Files</a>'
             '<a href="/firmware"%s>Firmware</a><a href="/tr069"%s>TR-069</a></nav>'
@@ -2501,14 +2502,14 @@ class _Handler(BaseHTTPRequestHandler):
                 src = (link.get("ip") or "").strip()
                 if not gw or gw == src:
                     continue
-                ports = disc.probe_ports(gw, src, timeout=0.5)
-                if (ports.get("http") or ports.get("telnet_nologin")
-                        or ports.get("telnet_stock") or ports.get("ssh")
-                        or ports.get("adb")):
-                    kind = link.get("kind") or ""
-                    label = {"usb": "USB (RNDIS)", "wifi": "WiFi",
-                            "lan": "LAN"}.get(kind, kind or "link")
-                    add(gw, label, src)
+                # Add the gateway as a candidate unconditionally: a unit may be
+                # slow to answer or only expose ports after a reboot, and gating
+                # on a 0.5 s probe made reachable boxes disappear. Up/down is
+                # determined later by the live probe.
+                kind = link.get("kind") or ""
+                label = {"usb": "USB (RNDIS)", "wifi": "WiFi",
+                        "lan": "LAN"}.get(kind, kind or "link")
+                add(gw, label, src)
         except Exception:  # noqa: BLE001 - detection is best-effort
             pass
 
@@ -2540,19 +2541,19 @@ class _Handler(BaseHTTPRequestHandler):
             src = c.get("source") or ""
             try:
                 from zlts20 import discover as disc
-                ports = disc.probe_ports(c["ip"], src, timeout=0.5) if src else None
+                ports = disc.probe_ports(c["ip"], src, timeout=1.0) if src else None
                 if ports is not None:
                     c["up"] = bool(ports.get("http") or ports.get("telnet_nologin")
                                    or ports.get("telnet_stock") or ports.get("ssh")
                                    or ports.get("adb"))
                 else:
-                    c["up"] = bool(shmod.probe_port(c["ip"], 80, timeout=0.5)
-                                   or shmod.probe_port(c["ip"], 4719, timeout=0.5)
-                                   or shmod.probe_port(c["ip"], 23, timeout=0.5))
+                    c["up"] = bool(shmod.probe_port(c["ip"], 80, timeout=1.0)
+                                   or shmod.probe_port(c["ip"], 4719, timeout=1.0)
+                                   or shmod.probe_port(c["ip"], 23, timeout=1.0))
             except Exception:  # noqa: BLE001
-                c["up"] = bool(shmod.probe_port(c["ip"], 80, timeout=0.5)
-                               or shmod.probe_port(c["ip"], 4719, timeout=0.5)
-                               or shmod.probe_port(c["ip"], 23, timeout=0.5))
+                c["up"] = bool(shmod.probe_port(c["ip"], 80, timeout=1.0)
+                               or shmod.probe_port(c["ip"], 4719, timeout=1.0)
+                               or shmod.probe_port(c["ip"], 23, timeout=1.0))
         return cands
 
     def _device_host_get(self):
