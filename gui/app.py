@@ -2,9 +2,9 @@
 
 A single frameless pywebview window in the MyExe VPN design language: fixed
 386x311, clay theme, custom drag, no native chrome. Column layout: a main
-display column plus a control rail (close, minimize, theme, refresh, export,
-console). Shell, TR-069, bands, unlock and files live in the console page, so
-they do not get their own rail buttons. Wired to the zlts20 library.
+display column plus a control rail (close, minimize, theme, refresh, unlock,
+files, console). Shell, TR-069 and the band lock live inside the console.
+Wired to the zlts20 library.
 
 Run:  python gui/app.py           (needs: pip install pywebview)
 """
@@ -139,6 +139,14 @@ class Api:
     def console(self) -> None:
         """Open the management console: device, band lock, unlock, files, ACS."""
         self._open_mgmt("/")
+
+    def unlock(self) -> None:
+        """Open the carrier unlock page - the one-click reason for this tool."""
+        self._open_mgmt("/unlock")
+
+    def files(self) -> None:
+        """Open the files page: browse, pull to Desktop, push to the router."""
+        self._open_mgmt("/fs")
 
     def _open_mgmt(self, path: str) -> None:
         """Start the local management server (once) and open it in the browser.
@@ -312,7 +320,56 @@ def _round_corners(window) -> None:
     gdi32 = ctypes.windll.gdi32
     pref = ctypes.c_int(DWMWCP_ROUND)
 
+    # Acrylic composition. pywebview makes the WebView2 background transparent,
+    # but that alone shows nothing: the window still paints its own surface. The
+    # DWM accent policy is what puts the blurred desktop BEHIND the window, and
+    # with a transparent webview the pane then sits over real glass. Undocumented
+    # (WCA_ACCENT_POLICY = 19) but present on Windows 10/11; a failure here just
+    # leaves the opaque fallback.
+    class ACCENT_POLICY(ctypes.Structure):
+        _fields_ = [("AccentState", ctypes.c_int), ("AccentFlags", ctypes.c_int),
+                    ("GradientColor", ctypes.c_uint), ("AnimationId", ctypes.c_int)]
+
+    class COMPOSITION_ATTR(ctypes.Structure):
+        _fields_ = [("Attribute", ctypes.c_int), ("Data", ctypes.c_void_p),
+                    ("SizeOfData", ctypes.c_size_t)]
+
+    class MARGINS(ctypes.Structure):
+        _fields_ = [("cLeftWidth", ctypes.c_int), ("cRightWidth", ctypes.c_int),
+                    ("cTopHeight", ctypes.c_int), ("cBottomHeight", ctypes.c_int)]
+
+    ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
+    accent = ACCENT_POLICY(ACCENT_ENABLE_ACRYLICBLURBEHIND, 2, 0x66F2F4F8, 0)
+    comp = COMPOSITION_ATTR(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p),
+                            ctypes.sizeof(accent))
+
+    margins = MARGINS(-1, -1, -1, -1)
+
+    def acrylic(hwnd):
+        """Mark the client area as glass, then paint acrylic behind it.
+
+        Extending the frame into the client area is what makes Windows treat
+        the window's surface as glass; without it a transparent WebView2 has
+        nothing to composite against and the window paints black. The accent
+        policy then supplies the blur.
+        """
+        if dwm is not None:
+            try:
+                dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            fn = user32.SetWindowCompositionAttribute
+        except AttributeError:
+            return False
+        try:
+            return bool(fn(hwnd, ctypes.byref(comp)))
+        except Exception:  # noqa: BLE001
+            return False
+
     def apply(hwnd):
+        # 0) acrylic behind the window (this is the see-through part)
+        acrylic(hwnd)
         # 1) DWM corner preference (works on normal windows).
         if dwm is not None:
             try:
@@ -320,16 +377,18 @@ def _round_corners(window) -> None:
                     hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(pref), 4)
             except Exception:
                 pass
-        # 2) Hard region clip - rounds even a transparent/layered window, which
-        # DWM ignores. Sized from the real window rect so it is DPI-correct.
+        # 2) Hard region clip - a normal window needs this; a layered
+        # (transparent) window ignores it and gets its shape from the pane's CSS
+        # radius instead. Harmless in that case, so it stays for the opaque
+        # fallback. Sized from the real window rect so it is DPI-correct.
         try:
             r = RECT()
             user32.GetWindowRect(hwnd, ctypes.byref(r))
             w, h = r.right - r.left, r.bottom - r.top
             if w > 0 and h > 0:
-                # 14 CSS px is --rad in index.html; keep the two in step
+                # 16 CSS px is --rad in index.html; keep the two in step
                 # so an inner corner can never be rounder than the window.
-                rad = max(8, round(14 * w / max(1, WIN_W)))
+                rad = max(8, round(16 * w / max(1, WIN_W)))
                 rgn = gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, rad * 2, rad * 2)
                 user32.SetWindowRgn(hwnd, rgn, True)
         except Exception:
@@ -356,13 +415,14 @@ def main() -> int:
         "wrice ZLT S20",
         url=str(WEB / "index.html"),
         width=WIN_W, height=WIN_H,
-        # NB: NOT transparent=True. A transparent pywebview window is layered
-        # (WS_EX_LAYERED), and Windows ignores BOTH DWM corner rounding and
-        # SetWindowRgn on layered windows - so the corners stay square. A normal
-        # (opaque) window lets SetWindowRgn hard-clip the rounded corners, which
-        # is the only reliable way to round a frameless window here.
+        # Transparent for real see-through glass: the page keeps its body
+        # transparent, so the desktop shows through the pane (and through the
+        # 8px margin around it). The window shape is rounded in CSS by the pane
+        # itself - a layered window ignores SetWindowRgn, so the CSS radius is
+        # what a transparent window has to use. background_color is the opaque
+        # fallback for a WebView2 build that cannot do transparency.
         frameless=True, easy_drag=False, on_top=False,
-        background_color=CLAY, text_select=False,
+        transparent=True, background_color=CLAY, text_select=False,
         resizable=False,
         min_size=(WIN_W, WIN_H),
         js_api=api,

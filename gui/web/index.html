@@ -15,21 +15,21 @@
        SetWindowRgn value in app.py. Everything inside uses --rad-in =
        --rad - padding, so an inner corner nests inside the window arc and can
        never look rounder than the window. Panels, buttons, inputs: one radius. */
-    --rad:14px; --gap:6px;
+    --rad:16px; --gap:8px;
     --rad-in:calc(var(--rad) - var(--gap));
 
     /* Clean white glass: a white pane, not a tinted one. The fill is nearly
        opaque white, the rim is a bright hairline, and a single cool shadow
        lifts the pane off the surface. Colour is left to the accent alone. */
-    --glass:rgba(255,255,255,.52);
-    --glass-2:rgba(255,255,255,.28);
-    --chip:rgba(255,255,255,.60);
-    --chip-2:rgba(255,255,255,.36);
+    --glass:rgba(255,255,255,.74);
+    --glass-2:rgba(255,255,255,.56);
+    --chip:rgba(255,255,255,.88);
+    --chip-2:rgba(255,255,255,.68);
     --rim:rgba(255,255,255,.98);
-    --edge:rgba(64,80,104,.16);
+    --edge:rgba(52,68,94,.22);
     --glint:#fff;
-    --shadow:0 16px 34px rgba(46,60,84,.14);
-    --shadow-sm:0 4px 12px rgba(46,60,84,.09);
+    --shadow:0 18px 38px rgba(32,46,70,.20);
+    --shadow-sm:0 5px 14px rgba(32,46,70,.12);
 
     --rail:38px; --mono:"Cascadia Mono","Consolas",monospace;
     --sans:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
@@ -55,29 +55,68 @@
     -webkit-user-select:none; user-select:none;
     display:grid; grid-template-columns:1fr var(--rail); gap:var(--gap);
     padding:var(--gap);
-    /* Almost white, with the faintest cool/warm drift so the pane has an edge
-       to read against without staining the white glass. */
-    background:
-      radial-gradient(68% 60% at 100% 0%,rgba(212,222,238,.80),rgba(212,222,238,0) 62%),
-      radial-gradient(58% 54% at 0% 100%,rgba(246,230,222,.70),rgba(246,230,222,0) 66%),
-      linear-gradient(158deg,#f7f9fc 0%,#eef1f6 52%,#f2f0f1 100%);
+    /* Transparent on purpose: the window itself is transparent, so whatever
+       the page does not paint is the user's desktop, seen through the pane.
+       The 8px margin is left empty, which is what rounds the window. */
+    background:transparent;
   }
-  :root[data-theme="dark"] body{
-    background:
-      radial-gradient(68% 60% at 100% 0%,rgba(52,64,86,.85),rgba(52,64,86,0) 62%),
-      radial-gradient(58% 54% at 0% 100%,rgba(74,58,52,.75),rgba(74,58,52,0) 66%),
-      linear-gradient(158deg,#191d24 0%,#12151a 52%,#151416 100%);
+  :root[data-theme="dark"] body{background:transparent}
+
+  /* The window frame: it covers the whole window (the 8px margin and the
+     gutter included), is rounded like the window, and is translucent enough to
+     show the desktop through it without being see-through-clear. Everything
+     else sits above it. The radius here is --rad, the window's own radius, so
+     the visible shape and the Win32 region agree. */
+  .frame{
+    position:fixed; inset:0; z-index:0; pointer-events:none;
+    border-radius:var(--rad);
+    background:linear-gradient(158deg,rgba(255,255,255,.58) 0%,
+               rgba(255,255,255,.38) 48%,rgba(255,255,255,.50) 100%);
+    border:1px solid rgba(255,255,255,.62);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.95),
+               inset 0 0 0 1px rgba(255,255,255,.28);
+    -webkit-backdrop-filter:blur(16px) saturate(165%);
+    backdrop-filter:blur(16px) saturate(165%);
+  }
+  :root[data-theme="dark"] .frame{
+    background:linear-gradient(158deg,rgba(30,35,42,.66) 0%,
+               rgba(18,21,26,.50) 48%,rgba(24,28,34,.60) 100%);
+    border-color:rgba(255,255,255,.16);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.22),
+               inset 0 0 0 1px rgba(255,255,255,.06);
   }
 
   /* ---- left: main display column ---- */
   .main{
-    position:relative; isolation:isolate;
-    background:linear-gradient(160deg,var(--glass),var(--glass-2));
-    -webkit-backdrop-filter:blur(34px) saturate(155%);
-    backdrop-filter:blur(34px) saturate(155%);
+    position:relative; z-index:1; isolation:isolate;
+    background:
+      linear-gradient(172deg,#ffffff 0%,#fdfbfa 52%,#f8f3ef 100%),
+      radial-gradient(120% 90% at 0% 0%,rgba(255,196,166,.16),rgba(255,196,166,0) 62%),
+      radial-gradient(120% 90% at 100% 100%,rgba(150,178,222,.14),rgba(150,178,222,0) 64%);
+    /* blurs the pane's own tint layers; the desktop behind is composited by
+       Windows, so on a transparent window this reads as frosted glass */
+    -webkit-backdrop-filter:blur(26px) saturate(180%) brightness(1.03);
+    backdrop-filter:blur(26px) saturate(180%) brightness(1.03);
     border:1px solid var(--rim); border-radius:var(--rad-in);
-    box-shadow:inset 0 1px 0 var(--glint),0 0 0 1px var(--edge),var(--shadow);
+    /* lit top edge, shaded bottom inside, crisp outer hairline, deep lift */
+    box-shadow:inset 0 1px 0 var(--glint),inset 0 -20px 34px -22px rgba(96,120,156,.20),
+               inset 0 0 0 1px rgba(255,255,255,.55),
+               0 0 0 1px var(--edge),var(--shadow);
     display:flex; flex-direction:column; overflow:hidden;
+  }
+  /* specular streak: the one highlight that makes a pane read as glass */
+  .main::after{
+    content:""; position:absolute; inset:0; z-index:0; pointer-events:none;
+    border-radius:inherit;
+    background:linear-gradient(122deg,rgba(255,255,255,.95) 0%,
+               rgba(255,255,255,.42) 16%,rgba(255,255,255,0) 34%,
+               rgba(255,255,255,0) 78%,rgba(255,255,255,.30) 100%);
+    opacity:.82;
+  }
+  :root[data-theme="dark"] .main::after{
+    background:linear-gradient(122deg,rgba(255,255,255,.22) 0%,
+               rgba(255,255,255,.06) 18%,rgba(255,255,255,0) 36%);
+    opacity:.7;
   }
   /* one crisp glint along the top edge - no broad sheen */
   .main::before{
@@ -89,10 +128,18 @@
     position:relative; z-index:1;
     display:flex; align-items:center; gap:8px;
     padding:9px 11px; border-bottom:1px solid var(--line);
-    background:linear-gradient(180deg,rgba(255,255,255,.66),rgba(255,255,255,.26));
+    background:linear-gradient(180deg,rgba(255,255,255,.92),rgba(255,255,255,.34));
   }
   :root[data-theme="dark"] .hdr{
     background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,.02));
+  }
+  :root[data-theme="dark"] .main{
+    background:
+      linear-gradient(172deg,#1b2027 0%,#161a20 52%,#14171c 100%),
+      radial-gradient(120% 90% at 100% 100%,rgba(88,124,186,.14),rgba(88,124,186,0) 64%);
+  }
+  :root[data-theme="dark"] .btn{
+    background:linear-gradient(168deg,#242a32,#1a1f25);
   }
   .logo{
     font:800 15px/1 var(--sans); letter-spacing:-.5px; color:var(--ink);
@@ -127,15 +174,17 @@
   .flag small{font:600 10px/1.3 var(--sans); color:var(--muted)}
 
   /* ---- right: control rail ---- */
-  .rail{display:flex; flex-direction:column; justify-content:space-between; gap:var(--gap)}
+  .rail{position:relative; z-index:1; display:flex; flex-direction:column;
+        justify-content:space-between; gap:var(--gap)}
   .btn{
     flex:none; height:34px; border-radius:var(--rad-in); cursor:pointer;
     border:1px solid var(--rim);
-    background:linear-gradient(160deg,var(--chip),var(--chip-2));
-    -webkit-backdrop-filter:blur(24px) saturate(120%);
-    backdrop-filter:blur(24px) saturate(120%);
+    background:linear-gradient(168deg,#ffffff 0%,#f7f3f0 78%,#fbf8f6 100%);
+    -webkit-backdrop-filter:blur(26px) saturate(170%);
+    backdrop-filter:blur(26px) saturate(170%);
     color:var(--muted);
-    box-shadow:inset 0 1px 0 var(--glint),0 0 0 1px var(--edge),var(--shadow-sm);
+    box-shadow:inset 0 1px 0 var(--glint),inset 0 -8px 12px -10px rgba(96,120,156,.28),
+               0 0 0 1px var(--edge),var(--shadow-sm);
     display:grid; place-items:center;
     transition:background .14s,color .14s,border-color .14s,
                box-shadow .14s,transform .08s;
@@ -166,13 +215,13 @@
     flex-direction:column; justify-content:center; gap:9px;
     padding:14px 15px; border-radius:var(--rad-in);
     border:1px solid var(--rim);
-    background:linear-gradient(160deg,rgba(255,255,255,.80),rgba(255,255,255,.58));
+    background:linear-gradient(160deg,#ffffff,#fbf7f4);
     -webkit-backdrop-filter:blur(34px) saturate(130%);
     backdrop-filter:blur(34px) saturate(130%);
     box-shadow:inset 0 1px 0 #fff,0 0 0 1px var(--edge),var(--shadow);
   }
   :root[data-theme="dark"] .login{
-    background:linear-gradient(160deg,rgba(255,255,255,.16),rgba(255,255,255,.07));
+    background:linear-gradient(160deg,#20252c,#171b21);
   }
   .login.show{display:flex}
   .login h3{margin:0; font:800 13px/1.1 var(--sans); color:var(--ink)}
@@ -208,6 +257,7 @@
 </style>
 </head>
 <body>
+  <div class="frame"></div>
   <section class="main pywebview-drag-region" id="drag" style="position:relative">
     <div class="hdr">
       <span class="logo">w<b>rice</b></span>
@@ -253,8 +303,10 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1111.2 3 7 7 0 0021 12.8z"/></svg></button>
     <button class="btn" id="rescan" title="Read the router again" onclick="doRescan()">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 12a8 8 0 10-2.4 5.7"/><path d="M20 5v6h-6"/></svg></button>
-    <button class="btn" title="Save a snapshot (JSON, Desktop)" onclick="API('export_data')">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10m0 0l-4-4m4 4l4-4"/><path d="M5 19h14"/></svg></button>
+    <button class="btn" title="Carrier unlock" onclick="API('unlock')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 017.5-1.9"/></svg></button>
+    <button class="btn" title="Files: browse, download, upload" onclick="API('files')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.6A2 2 0 015.5 5.6h3.1l1.8 2h7.1a2 2 0 012 2v6.8a2 2 0 01-2 2H5.5a2 2 0 01-2-2z"/></svg></button>
     <button class="btn" title="Console: band lock, unlock, files" onclick="API('console')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg></button>
   </nav>
