@@ -350,58 +350,36 @@ def _round_corners(window) -> None:
     gdi32 = ctypes.windll.gdi32
     pref = ctypes.c_int(DWMWCP_DONOTROUND)
 
-    # Acrylic composition. pywebview makes the WebView2 background transparent,
-    # but that alone shows nothing: the window still paints its own surface. The
-    # DWM accent policy is what puts the blurred desktop BEHIND the window, and
-    # with a transparent webview the pane then sits over real glass. Undocumented
-    # (WCA_ACCENT_POLICY = 19) but present on Windows 10/11; a failure here just
-    # leaves the opaque fallback.
-    class ACCENT_POLICY(ctypes.Structure):
-        _fields_ = [("AccentState", ctypes.c_int), ("AccentFlags", ctypes.c_int),
-                    ("GradientColor", ctypes.c_uint), ("AnimationId", ctypes.c_int)]
+    # See-through by colour key. pywebview makes the WebView2 background
+    # transparent, but the form behind it still paints its own opaque surface,
+    # so the unpainted parts of the page showed that instead of the desktop.
+    # Painting the form in one key colour and declaring that colour transparent
+    # makes every pixel the page leaves empty a real hole in the window. The
+    # key is an off-white nothing in the page uses: antialiased edges blend
+    # toward it, so on the white panels the fringe is invisible.
+    keyed = []
 
-    class COMPOSITION_ATTR(ctypes.Structure):
-        _fields_ = [("Attribute", ctypes.c_int), ("Data", ctypes.c_void_p),
-                    ("SizeOfData", ctypes.c_size_t)]
-
-    class MARGINS(ctypes.Structure):
-        _fields_ = [("cLeftWidth", ctypes.c_int), ("cRightWidth", ctypes.c_int),
-                    ("cTopHeight", ctypes.c_int), ("cBottomHeight", ctypes.c_int)]
-
-    ACCENT_DISABLED = 0
-    accent = ACCENT_POLICY(ACCENT_DISABLED, 0, 0, 0)
-    comp = COMPOSITION_ATTR(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p),
-                            ctypes.sizeof(accent))
-
-    margins = MARGINS(-1, -1, -1, -1)
-
-    def acrylic(hwnd):
-        """Mark the client area as glass, with NO accent material on it.
-
-        Extending the frame into the client area is what lets the transparent
-        WebView2 composite against the desktop; without it the window paints
-        black. The accent material itself is deliberately not enabled: Windows
-        paints it across the whole window rectangle, so it ignores the rounded
-        region and the corners come out square. ACCENT_DISABLED keeps the glass
-        surface (see-through) while letting the region define the shape.
-        """
-        if dwm is not None:
-            try:
-                dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
-            except Exception:  # noqa: BLE001
-                pass
+    def see_through():
+        if keyed:
+            return
         try:
-            fn = user32.SetWindowCompositionAttribute
-        except AttributeError:
-            return False
-        try:
-            return bool(fn(hwnd, ctypes.byref(comp)))
-        except Exception:  # noqa: BLE001
-            return False
+            from System import Action
+            from System.Drawing import Color
+            form = window.native
+            key = Color.FromArgb(253, 253, 252)
+
+            def set_key():
+                form.BackColor = key
+                form.TransparencyKey = key
+
+            form.Invoke(Action(set_key))
+            keyed.append(True)
+        except Exception as exc:  # noqa: BLE001
+            _log("colour key not set: %s" % exc)
 
     def apply(hwnd):
-        # 0) acrylic behind the window (this is the see-through part)
-        acrylic(hwnd)
+        # 0) key out the form's own surface (this is the see-through part)
+        see_through()
         # 1) DWM corner preference (works on normal windows).
         if dwm is not None:
             try:
