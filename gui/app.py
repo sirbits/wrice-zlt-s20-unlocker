@@ -2,8 +2,9 @@
 
 A single frameless pywebview window in the MyExe VPN design language: fixed
 386x311, clay theme, custom drag, no native chrome. Column layout: a main
-display column plus a control rail (close, minimize, theme, export data, shell,
-disclaimer). Wired read-only to the zlts20 library.
+display column plus a control rail (close, minimize, theme, refresh, export,
+console). Shell, TR-069, bands, unlock and files live in the console page, so
+they do not get their own rail buttons. Wired to the zlts20 library.
 
 Run:  python gui/app.py           (needs: pip install pywebview)
 """
@@ -134,6 +135,10 @@ class Api:
 
     def tr069(self) -> None:
         self._open_mgmt("/tr069")
+
+    def console(self) -> None:
+        """Open the management console: device, band lock, unlock, files, ACS."""
+        self._open_mgmt("/")
 
     def _open_mgmt(self, path: str) -> None:
         """Start the local management server (once) and open it in the browser.
@@ -322,7 +327,9 @@ def _round_corners(window) -> None:
             user32.GetWindowRect(hwnd, ctypes.byref(r))
             w, h = r.right - r.left, r.bottom - r.top
             if w > 0 and h > 0:
-                rad = max(8, round(13 * w / max(1, WIN_W)))  # 13 CSS px, scaled
+                # 14 CSS px is --rad in index.html; keep the two in step
+                # so an inner corner can never be rounder than the window.
+                rad = max(8, round(14 * w / max(1, WIN_W)))
                 rgn = gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, rad * 2, rad * 2)
                 user32.SetWindowRgn(hwnd, rgn, True)
         except Exception:

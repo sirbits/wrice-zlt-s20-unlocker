@@ -2765,6 +2765,20 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(reply)
 
 
+class _ExclusiveServer(ThreadingHTTPServer):
+    """HTTPServer that refuses to share its port.
+
+    socketserver sets SO_REUSEADDR, and on Windows that lets a second bind of
+    the same port SUCCEED - the old instance and the new one then both listen
+    and the OS hands connections to either, so the browser can be served by
+    stale code and every page looks broken. Exclusive binding makes the second
+    bind fail, which is what the free-port fallback in MgmtServer.start expects.
+    """
+
+    allow_reuse_address = False
+    daemon_threads = True
+
+
 class MgmtServer:
     def __init__(self, device_host, password, port=8720):
         self.state = _State(device_host, password)
@@ -2773,10 +2787,21 @@ class MgmtServer:
         self._thread = None
 
     def start(self):
+        """Serve the console on loopback, on any free port if 8720 is taken.
+
+        A previous app instance that is still running keeps holding the default
+        port, and a failed bind used to break every console page with nothing
+        visible but a toast. Loopback only: this is a local panel, and binding
+        0.0.0.0 also makes Windows raise a firewall prompt that can leave the
+        bound socket unreachable if it is dismissed.
+        """
         if self._httpd:
             return self.url
         handler = type("H", (_Handler,), {"state": self.state})
-        self._httpd = ThreadingHTTPServer(("0.0.0.0", self.port), handler)
+        try:
+            self._httpd = _ExclusiveServer(("127.0.0.1", self.port), handler)
+        except OSError:
+            self._httpd = _ExclusiveServer(("127.0.0.1", 0), handler)
         self.port = self._httpd.server_address[1]
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()

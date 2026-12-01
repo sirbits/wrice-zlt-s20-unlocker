@@ -6,44 +6,93 @@
 <title>wrice ZLT S20</title>
 <style>
   :root{
-    --bg:#fdfaf7; --paper:#ffffff; --bg2:#faf6f2; --panel:#f4eee8;
-    --line:#cec3ba; --line2:#a99c92; --ink:#25221f; --muted:#5c5751; --dim:#8f877f;
-    --accent:#c15f3c; --accent2:#a84e2f; --accentdim:#f6e7df;
+    --ink:#1b222e; --muted:#5c6573; --dim:#8a92a0;
+    --line:rgba(92,105,128,.20); --line2:rgba(92,105,128,.32);
+    --accent:#c15f3c; --accent2:#a84e2f; --accentdim:#f7e9e2;
     --ok:#2f9e6b; --warn:#b07d2b; --bad:#b84a3a;
-    --rail:38px; --gap:6px; --mono:"Cascadia Mono","Consolas",monospace;
+
+    /* Geometry. --rad is the window's own corner radius and MUST equal the
+       SetWindowRgn value in app.py. Everything inside uses --rad-in =
+       --rad - padding, so an inner corner nests inside the window arc and can
+       never look rounder than the window. Panels, buttons, inputs: one radius. */
+    --rad:14px; --gap:6px;
+    --rad-in:calc(var(--rad) - var(--gap));
+
+    /* Clean white glass: a white pane, not a tinted one. The fill is nearly
+       opaque white, the rim is a bright hairline, and a single cool shadow
+       lifts the pane off the surface. Colour is left to the accent alone. */
+    --glass:rgba(255,255,255,.52);
+    --glass-2:rgba(255,255,255,.28);
+    --chip:rgba(255,255,255,.60);
+    --chip-2:rgba(255,255,255,.36);
+    --rim:rgba(255,255,255,.98);
+    --edge:rgba(64,80,104,.16);
+    --glint:#fff;
+    --shadow:0 16px 34px rgba(46,60,84,.14);
+    --shadow-sm:0 4px 12px rgba(46,60,84,.09);
+
+    --rail:38px; --mono:"Cascadia Mono","Consolas",monospace;
     --sans:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
   }
   :root[data-theme="dark"]{
-    --bg:#201d1b; --paper:#262220; --bg2:#2b2623; --panel:#322c28;
-    --line:#453d37; --line2:#5a4f47; --ink:#f0e9e3; --muted:#b7aca4; --dim:#8c8179;
-    --accentdim:#3a2a22;
+    --ink:#eef2f8; --muted:#aab3c2; --dim:#7d8797;
+    --line:rgba(255,255,255,.12); --line2:rgba(255,255,255,.20);
+    --accentdim:rgba(193,95,60,.22);
+    --glass:rgba(255,255,255,.10); --glass-2:rgba(255,255,255,.04);
+    --chip:rgba(255,255,255,.13); --chip-2:rgba(255,255,255,.06);
+    --rim:rgba(255,255,255,.22); --edge:rgba(0,0,0,.50);
+    --glint:rgba(255,255,255,.30);
+    --shadow:0 18px 36px rgba(0,0,0,.50);
+    --shadow-sm:0 4px 12px rgba(0,0,0,.32);
   }
   *{box-sizing:border-box}
   html,body{margin:0;height:100%;overflow:hidden;background:transparent}
-  /* The window corners are rounded by a Win32 SetWindowRgn clip in app.py
-     (reliable on a normal, non-layered window). So the body fills the full
-     rectangle edge-to-edge and lets the region do the rounding - no CSS radius
-     here, or a thin clay sliver would show inside the arc. */
+  /* The window corners are rounded by a Win32 SetWindowRgn clip in app.py,
+     which is the only reliable way on a normal (non-layered) frameless window.
+     The body fills the whole rectangle and lets that region do the rounding. */
   body{
     font:12px/1.35 var(--sans); color:var(--ink);
     -webkit-user-select:none; user-select:none;
     display:grid; grid-template-columns:1fr var(--rail); gap:var(--gap);
     padding:var(--gap);
-    background:linear-gradient(160deg,rgba(253,250,247,.80) 0%,rgba(248,239,232,.80) 55%,rgba(243,228,218,.80) 100%);
+    /* Almost white, with the faintest cool/warm drift so the pane has an edge
+       to read against without staining the white glass. */
+    background:
+      radial-gradient(68% 60% at 100% 0%,rgba(212,222,238,.80),rgba(212,222,238,0) 62%),
+      radial-gradient(58% 54% at 0% 100%,rgba(246,230,222,.70),rgba(246,230,222,0) 66%),
+      linear-gradient(158deg,#f7f9fc 0%,#eef1f6 52%,#f2f0f1 100%);
   }
-  :root[data-theme="dark"] body{background:linear-gradient(160deg,rgba(36,32,25,.82),rgba(30,26,24,.82))}
+  :root[data-theme="dark"] body{
+    background:
+      radial-gradient(68% 60% at 100% 0%,rgba(52,64,86,.85),rgba(52,64,86,0) 62%),
+      radial-gradient(58% 54% at 0% 100%,rgba(74,58,52,.75),rgba(74,58,52,0) 66%),
+      linear-gradient(158deg,#191d24 0%,#12151a 52%,#151416 100%);
+  }
 
   /* ---- left: main display column ---- */
-  /* 11px = body radius (13) minus the 2px gap, so the inner panel corner nests
-     concentrically inside the rounded window edge. */
   .main{
-    background:var(--paper); border:1px solid var(--line); border-radius:11px;
+    position:relative; isolation:isolate;
+    background:linear-gradient(160deg,var(--glass),var(--glass-2));
+    -webkit-backdrop-filter:blur(34px) saturate(155%);
+    backdrop-filter:blur(34px) saturate(155%);
+    border:1px solid var(--rim); border-radius:var(--rad-in);
+    box-shadow:inset 0 1px 0 var(--glint),0 0 0 1px var(--edge),var(--shadow);
     display:flex; flex-direction:column; overflow:hidden;
   }
+  /* one crisp glint along the top edge - no broad sheen */
+  .main::before{
+    content:""; position:absolute; top:0; left:10px; right:10px; height:1px;
+    z-index:2; pointer-events:none;
+    background:linear-gradient(90deg,transparent,var(--glint) 20%,var(--glint) 80%,transparent);
+  }
   .hdr{
+    position:relative; z-index:1;
     display:flex; align-items:center; gap:8px;
     padding:9px 11px; border-bottom:1px solid var(--line);
-    background:linear-gradient(145deg,var(--bg2),var(--paper));
+    background:linear-gradient(180deg,rgba(255,255,255,.66),rgba(255,255,255,.26));
+  }
+  :root[data-theme="dark"] .hdr{
+    background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,.02));
   }
   .logo{
     font:800 15px/1 var(--sans); letter-spacing:-.5px; color:var(--ink);
@@ -51,8 +100,12 @@
   .logo b{color:var(--accent)}
   .tag{margin-left:auto; font:600 9px/1 var(--mono); letter-spacing:.5px;
        color:var(--accent2); background:var(--accentdim);
-       padding:4px 7px; border-radius:999px}
-  .body{padding:10px 11px; display:flex; flex-direction:column; gap:9px; flex:1}
+       padding:4px 8px; border-radius:999px;
+       box-shadow:inset 0 1px 0 rgba(255,255,255,.7)}
+  :root[data-theme="dark"] .tag{color:#f2b79c; background:rgba(193,95,60,.22);
+       box-shadow:inset 0 1px 0 rgba(255,255,255,.10)}
+  .body{position:relative; z-index:1; padding:11px; display:flex;
+        flex-direction:column; gap:10px; flex:1}
 
   .row{display:flex; align-items:baseline; gap:8px}
   .k{font:600 9px/1 var(--mono); letter-spacing:.4px; color:var(--dim);
@@ -69,28 +122,57 @@
 
   .flag{display:flex; align-items:center; gap:6px; margin-top:auto;
         padding-top:8px; border-top:1px solid var(--line)}
-  .flag .dot{width:7px;height:7px;border-radius:50%;background:var(--warn)}
+  .flag .dot{width:7px;height:7px;border-radius:50%;background:var(--warn);
+             box-shadow:0 0 0 3px rgba(176,125,43,.16)}
   .flag small{font:600 10px/1.3 var(--sans); color:var(--muted)}
 
   /* ---- right: control rail ---- */
   .rail{display:flex; flex-direction:column; justify-content:space-between; gap:var(--gap)}
   .btn{
-    flex:none; height:34px; border:1px solid var(--line); border-radius:9px;
-    background:var(--paper); color:var(--muted);
-    display:grid; place-items:center; cursor:pointer;
-    transition:background .12s,color .12s,border-color .12s,transform .08s;
+    flex:none; height:34px; border-radius:var(--rad-in); cursor:pointer;
+    border:1px solid var(--rim);
+    background:linear-gradient(160deg,var(--chip),var(--chip-2));
+    -webkit-backdrop-filter:blur(24px) saturate(120%);
+    backdrop-filter:blur(24px) saturate(120%);
+    color:var(--muted);
+    box-shadow:inset 0 1px 0 var(--glint),0 0 0 1px var(--edge),var(--shadow-sm);
+    display:grid; place-items:center;
+    transition:background .14s,color .14s,border-color .14s,
+               box-shadow .14s,transform .08s;
   }
   .btn svg{width:16px;height:16px;display:block}
-  .btn:hover{background:var(--accentdim); color:var(--accent2); border-color:var(--accent)}
-  .btn:active{transform:translateY(1px)}
-  .btn.close:hover{background:#fbe9e5; color:var(--bad); border-color:var(--bad)}
+  .btn:hover{
+    background:linear-gradient(160deg,#fff,rgba(255,255,255,.86));
+    color:var(--accent2); border-color:rgba(193,95,60,.40);
+    box-shadow:inset 0 1px 0 #fff,0 0 0 1px rgba(193,95,60,.26),var(--shadow-sm);
+    transform:translateY(-1px);
+  }
+  :root[data-theme="dark"] .btn:hover{
+    background:linear-gradient(160deg,rgba(255,255,255,.24),rgba(255,255,255,.12));
+    border-color:rgba(193,95,60,.50); color:#f0b79c;
+  }
+  .btn:active{transform:translateY(0) scale(.97);
+    box-shadow:inset 0 2px 6px rgba(30,40,60,.18),0 0 0 1px var(--edge)}
+  .btn:disabled{opacity:.45; cursor:default; transform:none}
+  .btn.close:hover{
+    background:linear-gradient(160deg,#fff,#fdeeea);
+    color:var(--bad); border-color:rgba(184,74,58,.50);
+    box-shadow:inset 0 1px 0 #fff,0 0 0 1px rgba(184,74,58,.26),var(--shadow-sm);
+  }
 
   /* ---- login overlay (shown when auto-login fails) ---- */
   .login{
     position:absolute; inset:0; z-index:5; display:none;
     flex-direction:column; justify-content:center; gap:9px;
-    padding:14px 15px; border-radius:8px;
-    background:linear-gradient(160deg,var(--paper),var(--bg2));
+    padding:14px 15px; border-radius:var(--rad-in);
+    border:1px solid var(--rim);
+    background:linear-gradient(160deg,rgba(255,255,255,.80),rgba(255,255,255,.58));
+    -webkit-backdrop-filter:blur(34px) saturate(130%);
+    backdrop-filter:blur(34px) saturate(130%);
+    box-shadow:inset 0 1px 0 #fff,0 0 0 1px var(--edge),var(--shadow);
+  }
+  :root[data-theme="dark"] .login{
+    background:linear-gradient(160deg,rgba(255,255,255,.16),rgba(255,255,255,.07));
   }
   .login.show{display:flex}
   .login h3{margin:0; font:800 13px/1.1 var(--sans); color:var(--ink)}
@@ -98,18 +180,30 @@
   .login .f{display:flex; gap:6px}
   .login input{
     flex:1; min-width:0; height:30px; padding:0 9px;
-    border:1px solid var(--line); border-radius:8px;
-    background:var(--bg); color:var(--ink);
+    border:1px solid var(--line2); border-radius:var(--rad-in);
+    background:#fff; color:var(--ink);
     font:600 12px/1 var(--sans); -webkit-user-select:text; user-select:text;
+    box-shadow:inset 0 1px 2px rgba(46,60,84,.06);
   }
-  .login input:focus{outline:none; border-color:var(--accent)}
+  :root[data-theme="dark"] .login input{background:rgba(20,24,30,.75)}
+  .login input:focus{outline:none; border-color:var(--accent);
+    box-shadow:inset 0 1px 2px rgba(46,60,84,.06),0 0 0 3px rgba(193,95,60,.18)}
   .login .go{
-    flex:none; height:30px; padding:0 13px; border:none; border-radius:8px;
-    background:var(--accent); color:#fff; cursor:pointer;
-    font:700 11px/1 var(--sans);
+    flex:none; height:30px; padding:0 13px; border:none; border-radius:var(--rad-in);
+    background:linear-gradient(160deg,var(--accent),var(--accent2)); color:#fff;
+    cursor:pointer; font:700 11px/1 var(--sans);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 4px 12px rgba(193,95,60,.26);
   }
-  .login .go:hover{background:var(--accent2)}
+  .login .go:hover{filter:brightness(1.06)}
   .login .go:disabled{opacity:.55; cursor:default}
+  .login .ghost{
+    flex:none; height:26px; padding:0 11px; cursor:pointer;
+    border:1px solid var(--line2); border-radius:var(--rad-in);
+    background:rgba(255,255,255,.70); color:var(--muted);
+    font:700 10px/1 var(--sans);
+  }
+  :root[data-theme="dark"] .login .ghost{background:rgba(255,255,255,.08)}
+  .login .ghost:hover{color:var(--accent2); border-color:var(--accent)}
   .login .err{font:600 10px/1.3 var(--sans); color:var(--bad); min-height:12px}
 </style>
 </head>
@@ -144,9 +238,8 @@
         <button class="go" id="go" onclick="doLogin()">Sign in</button>
       </div>
       <div class="err" id="err"></div>
-      <div class="f" style="margin-top:6px">
-        <button class="go" id="reset" onclick="doResetLock()"
-                style="background:transparent;color:var(--muted);border:1px solid var(--line)">Reset lockout</button>
+      <div class="f" style="margin-top:2px">
+        <button class="ghost" id="reset" onclick="doResetLock()">Reset lockout</button>
       </div>
     </div>
   </section>
@@ -158,14 +251,12 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12h14"/></svg></button>
     <button class="btn" title="Theme" onclick="toggleTheme()">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1111.2 3 7 7 0 0021 12.8z"/></svg></button>
-    <button class="btn" title="Export data" onclick="API('export_data')">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14"/></svg></button>
-    <button class="btn" title="Shell" onclick="API('open_shell')">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 7l5 5-5 5M13 17h6"/></svg></button>
-    <button class="btn" title="TR-069 / ACS" onclick="API('tr069')">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a4 4 0 010-8 5 5 0 019.6-1.2A3.5 3.5 0 0117 18H7z"/><path d="M12 13v3m-1.5-1.5h3"/></svg></button>
-    <button class="btn" title="Disclaimer" onclick="API('disclaimer')">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg></button>
+    <button class="btn" id="rescan" title="Read the router again" onclick="doRescan()">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 12a8 8 0 10-2.4 5.7"/><path d="M20 5v6h-6"/></svg></button>
+    <button class="btn" title="Save a snapshot (JSON, Desktop)" onclick="API('export_data')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10m0 0l-4-4m4 4l4-4"/><path d="M5 19h14"/></svg></button>
+    <button class="btn" title="Console: band lock, unlock, files" onclick="API('console')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg></button>
   </nav>
 
 <script>
@@ -206,10 +297,18 @@
       else { box.classList.remove("show"); }
       if (d.locked){
         document.getElementById("err").textContent =
-          "Locked out - power-cycle the router, then retry.";
+          "Locked out - press Reset lockout, then retry.";
         box.classList.add("show");
       }
     }catch(e){ /* keep placeholder */ }
+  }
+  async function doRescan(){
+    var b = document.getElementById("rescan"),
+        st = document.getElementById("status");
+    if (b) b.disabled = true;
+    if (st) st.textContent = "Reading the router...";
+    await refresh();
+    if (b) b.disabled = false;
   }
   async function doResetLock(){
     var a = window.pywebview && window.pywebview.api;
@@ -243,14 +342,18 @@
   window.addEventListener("pywebviewready", refresh);
   setTimeout(refresh, 400);
 
-  // Lightweight in-window toast (used by export / shell / disclaimer).
+  // Lightweight in-window toast (used by the console / shell links).
   window.__toast = function(msg){
     var t = document.getElementById("toast");
     if(!t){ t = document.createElement("div"); t.id="toast";
-      t.style.cssText="position:fixed;left:8px;right:46px;bottom:8px;z-index:9;"
-        +"padding:9px 11px;border:1px solid var(--line);border-radius:10px;"
-        +"background:var(--paper);color:var(--ink);font:600 11px/1.4 var(--sans);"
-        +"box-shadow:0 8px 20px rgba(60,40,30,.18)";
+      t.style.cssText="position:fixed;left:6px;right:44px;bottom:6px;z-index:9;"
+        +"padding:9px 11px;border:1px solid var(--rim);"
+        +"border-radius:var(--rad-in);"
+        +"-webkit-backdrop-filter:blur(26px) saturate(190%);"
+        +"backdrop-filter:blur(26px) saturate(190%);"
+        +"background:linear-gradient(160deg,var(--chip),var(--chip-2));"
+        +"color:var(--ink);font:600 11px/1.4 var(--sans);"
+        +"box-shadow:inset 0 1px 0 var(--glint),0 0 0 1px var(--edge),var(--shadow)";
       document.body.appendChild(t); }
     t.textContent = msg; t.style.display="block";
     clearTimeout(window.__tt); window.__tt=setTimeout(()=>t.style.display="none",4200);
