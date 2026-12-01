@@ -416,7 +416,7 @@ async function populate(){
   }catch(e){}
 }
 window.switchDev=async function(v){
-  if(v==='__add__'){await populate();var ip=prompt('Second device IP (USB RNDIS is usually 192.168.0.1):','192.168.0.1');
+      if(v==='__add__'){await populate();var ip=prompt('Second device IP:');
     if(!ip)return;v=ip;}
   try{var r=await (await fetch('/api/device/host',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({host:v})})).json();
@@ -2145,7 +2145,7 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001
             usb = False
         link = self._link_type(host) if reachable else None
-        rec = (link or "wifi") if reachable else ("usb" if usb else "wifi")
+        rec = link if reachable else ("usb" if usb else "wifi")
         return {"ok": True, "reachable": bool(reachable), "rtt": rtt,
                 "usb": usb, "link": link, "recommended": rec}
 
@@ -2395,9 +2395,11 @@ class _Handler(BaseHTTPRequestHandler):
     def _device_candidates(self):
         """Known/likely device IPs with a live check, for the device switcher.
 
-        Supports more than one unit: the WiFi/LAN router (192.168.1.1) and a
-        second device over USB, which ZTE/Tozed RNDIS exposes at 192.168.0.1.
-        Any extra IP the user has targeted is kept via state.device_hosts.
+        Supports more than one unit at a time: each local link may carry its own
+        unit, and the switcher lists the current device plus any IPs the user has
+        targeted before. Every candidate is live-probed (port 80 / 4719 / 23),
+        so an IP only shows as up when it actually answers - no preset IP is
+        assumed reachable.
         """
         cands, seen = [], set()
 
@@ -2409,7 +2411,6 @@ class _Handler(BaseHTTPRequestHandler):
 
         add(self.state.device_host, "current")
         add("192.168.1.1", "WiFi / LAN")
-        add("192.168.0.1", "USB (RNDIS)")
         for ip in getattr(self.state, "device_hosts", []) or []:
             add(ip, "saved")
         for c in cands:
