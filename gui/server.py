@@ -2494,6 +2494,26 @@ class _Handler(BaseHTTPRequestHandler):
         for ip in getattr(self.state, "device_hosts", []) or []:
             add(ip, "saved")
 
+        # Common CPE IPs are the discovery fallback list (already accepted by
+        # the discovery engine). Surface them as live-probed candidates so a
+        # unit on 192.168.0.1 (USB-RNDIS) or any other standard CPE address
+        # stays selectable even when no local link currently maps to it; the
+        # up/down dot reflects real reachability, nothing is assumed.
+        try:
+            from zlts20 import discover as disc
+            for ip in disc.COMMON_CPE_IPS:
+                src = disc.source_for(ip)
+                label = ""
+                for link in disc.local_links():
+                    if link.get("gateway") == ip:
+                        kind = link.get("kind") or ""
+                        label = {"usb": "USB (RNDIS)", "wifi": "WiFi",
+                                "lan": "LAN"}.get(kind, kind)
+                        break
+                add(ip, label, src)
+        except Exception:  # noqa: BLE001 - best effort
+            pass
+
         # Live up/down for each candidate, bound to its source when known.
         for c in cands:
             src = c.get("source") or ""
