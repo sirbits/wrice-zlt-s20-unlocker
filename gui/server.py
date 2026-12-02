@@ -211,10 +211,12 @@ def _page(title: str, body: str, dev: str = "") -> bytes:
     tl = title.lower()
     def on(k):
         return ' class="on"' if k else ''
+    # The box is chosen in the desktop app, not here: the console targets the
+    # one it was launched for and binds to that box's own link. Show it, don't
+    # offer a switcher.
     side = ('<aside class="side"><div class="side-brand">wrice<span>ZLT S20</span></div>'
             '<div class="side-dev"><label style="font-size:9px;color:var(--muted);letter-spacing:1px">DEVICE</label>'
-            '<select id="devsel" onchange="switchDev(this.value)" title="Target device"></select>'
-            '<button onclick="populate()" title="Re-scan local links" style="margin-top:4px;width:100%%;font-size:10px;padding:3px 6px">refresh list</button></div>'
+            '<div id="devcur" class="devcur" title="Chosen in the desktop app"></div></div>'
             '<nav><a href="/device"%s>Device</a><a href="/unlock"%s>Unlock</a>'
             '<a href="/shell"%s>Shell</a><a href="/fs"%s>Files</a>'
             '<a href="/firmware"%s>Firmware</a><a href="/tr069"%s>TR-069</a></nav>'
@@ -348,6 +350,7 @@ border-left:2px solid transparent}
 .side-foot{margin-top:auto;font:11px var(--mono);color:var(--muted);padding:0 12px}
 .side-dev{padding:4px 12px 12px;display:flex;flex-direction:column;gap:3px}
 .side-dev select{width:100%;height:30px;font:12px var(--mono)}
+.devcur{width:100%;min-height:30px;display:flex;align-items:center;padding:5px 9px;border:1px solid var(--line);border-radius:7px;background:var(--panel);font:600 12px var(--mono);color:var(--ink);word-break:break-all}
 .main{flex:1;min-width:0;height:100vh;overflow:auto}
 .wrap{max-width:1080px;margin:0;padding:6px 36px 72px}
 h1{font:700 21px/1.2 var(--sans);margin:18px 0 14px;color:var(--ink2);letter-spacing:-.4px}
@@ -451,31 +454,18 @@ _PERSIST = r"""<script>
 </script>"""
 
 _DEVSWITCH = r"""<script>
+// Display-only: the box is chosen in the desktop app. Show which one this
+// console targets and over which link, so there is no switcher here.
 (function(){
-function dot(up){return up?'● ':'○ ';}
-async function populate(){
+async function show(){
   try{var d=await (await fetch('/api/device/host')).json();
-    var sel=document.getElementById('devsel');if(!sel)return;
-    var o='';(d.candidates||[]).forEach(function(c){
-      var extra=(c.label&&c.label!=='current'&&c.label!=='saved')?' ('+c.label+')':'';
-      // Value carries ip|source: two boxes can share 192.168.1.1, so the source
-      // interface is what tells them apart.
-      var val=c.ip+'|'+(c.source||'');
-      var cur=c.current||(c.ip===d.host&&(c.source||'')===(d.source||''));
-      o+='<option value="'+val+'"'+(cur?' selected':'')+'>'+dot(c.up)+c.ip+extra+'</option>';});
-    o+='<option value="__add__">+ add device by IP...</option>';
-    sel.innerHTML=o;
+    var el=document.getElementById('devcur');if(!el)return;
+    var label='';(d.candidates||[]).forEach(function(c){
+      if(c.ip===d.host && (c.source||'')===(d.source||'') && c.label) label=c.label;});
+    el.textContent=(d.host||'?')+(label?' ('+label+')':'');
   }catch(e){}
 }
-window.switchDev=async function(v){
-      if(v==='__add__'){await populate();var ip=prompt('Second device IP:');
-    if(!ip)return;v=ip+'|';}
-  var parts=String(v).split('|');var host=parts[0];var source=parts[1]||'';
-  try{var r=await (await fetch('/api/device/host',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({host:host,source:source})})).json();
-    if(r.ok)location.reload();else{alert(r.error||'could not switch');populate();}}catch(e){}
-};
-populate();
+show();
 })();
 </script>"""
 
@@ -2986,9 +2976,16 @@ class _ExclusiveServer(ThreadingHTTPServer):
 
 
 class MgmtServer:
-    def __init__(self, device_host, password, port=8720, username: str = "admin"):
+    def __init__(self, device_host, password, port=8720, username: str = "admin",
+                 source: str = ""):
         self.state = _State(device_host, password)
         self.state.username = username or "admin"
+        # The box is chosen upstream (the desktop app) and its link pinned here,
+        # so every read/write binds to that interface - RNDIS data over RNDIS,
+        # LAN over LAN, Wi-Fi over Wi-Fi - even when two boxes share 192.168.1.1.
+        self.state.device_source = source or ""
+        if source:
+            self.state.remember_creds()
         self.port = port
         self._httpd = None
         self._lan_httpd = None

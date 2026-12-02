@@ -85,6 +85,38 @@ class Api:
         self._locked = False                   # router reports login lockout
         self._lock = threading.Lock()
         self._server = None                    # lazy local management server
+        # Which box, and over which local link. The box is chosen here and its
+        # data always pulls through its own interface (RNDIS over RNDIS, LAN
+        # over LAN, Wi-Fi over Wi-Fi), even when two boxes share 192.168.1.1.
+        self._host = HOST
+        self._source = ""
+        # Per-box credentials, remembered and persisted so the user does not
+        # retype them. Keyed by (host, source). Stored locally only.
+        self._creds: dict = {}
+        self._creds_path = Path(__file__).resolve().parent / ".cache" / "creds.json"
+        self._load_creds()
+
+    # -- credential memory (per box, persisted locally) --------------------
+
+    def _ckey(self, host: str = "", source: str = "") -> str:
+        return "%s|%s" % (host or self._host, source if source != "" else self._source)
+
+    def _load_creds(self) -> None:
+        try:
+            self._creds = json.loads(self._creds_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - no file yet / unreadable
+            self._creds = {}
+        rec = self._creds.get(self._ckey()) or {}
+        self._user = rec.get("u") or "admin"
+        self._pw = rec.get("p") or None
+
+    def _save_creds(self) -> None:
+        try:
+            self._creds[self._ckey()] = {"u": self._user, "p": self._pw or ""}
+            self._creds_path.parent.mkdir(parents=True, exist_ok=True)
+            self._creds_path.write_text(json.dumps(self._creds), encoding="utf-8")
+        except Exception:  # noqa: BLE001 - best effort, never block login
+            pass
 
     def bind(self, window) -> None:
         self._win = window
@@ -92,10 +124,50 @@ class Api:
     # -- session / auth ----------------------------------------------------
 
     def _ensure_client(self) -> "ZltClient":
-        """Reuse one client (cookie jar) so a successful login persists."""
+        """Reuse one client (cookie jar) so a successful login persists.
+
+        Bound to the selected box's own interface, so its data pulls over that
+        link (RNDIS / LAN / Wi-Fi), never whichever the OS routes by default.
+        """
         if self._client is None:
-            self._client = ZltClient(HOST, timeout=6.0)
+            self._client = ZltClient(self._host, timeout=6.0,
+                                     source_ip=self._source or None)
         return self._client
+
+    def list_devices(self) -> list:
+        """Boxes detected on the local links, for the login box selector.
+
+        One per link {host, source, label, up}; two boxes sharing 192.168.1.1
+        over Wi-Fi and USB-RNDIS appear as two entries told apart by source.
+        """
+        try:
+            from zlts20 import discover
+            return discover.device_candidates()
+        except Exception:  # noqa: BLE001
+            return []
+
+    def set_device(self, host: str, source: str = "") -> dict:
+        """Target a box over a specific link; load that box's saved credentials.
+
+        Drops the current session so the next read/login binds to the new link.
+        """
+        with self._lock:
+            host = (host or "").strip() or HOST
+            self._host, self._source = host, (source or "").strip()
+            self._client = None
+            self._locked = False
+            self._tried_default = False
+            rec = self._creds.get(self._ckey()) or {}
+            self._user = rec.get("u") or "admin"
+            self._pw = rec.get("p") or None
+            # If the console is already open, point it at the same box + link.
+            if self._server is not None:
+                st = self._server.state
+                st.device_host, st.device_source = self._host, self._source
+                st.username, st.password = self._user, self._pw
+                st._authed, st._auth_err = None, ""
+        return {"ok": True, "host": self._host, "source": self._source,
+                "username": self._user, "has_password": bool(self._pw)}
 
     def _try_login(self, client: "ZltClient", pw: str, username: str = "admin") -> str:
         """Attempt one login. Returns 'ok' | 'bad' | 'locked'.
@@ -218,7 +290,9 @@ class Api:
         self._server = None
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from server import MgmtServer  # noqa: E402
-        srv = MgmtServer(HOST, self._pw, username=getattr(self, "_user", "admin"))
+        srv = MgmtServer(self._host, self._pw,
+                         username=getattr(self, "_user", "admin"),
+                         source=self._source)
         srv.start()                      # raises on failure -> not cached
         self._server = srv
         return srv.url
@@ -246,6 +320,8 @@ class Api:
             except Exception:  # noqa: BLE001
                 self._encode = True
             r = self._try_login(client, pw, username)
+            if r == "ok":
+                self._save_creds()            # remember this box's working login
             return {
                 "ok": r == "ok",
                 "locked": r == "locked",
@@ -255,10 +331,11 @@ class Api:
             }
 
     def get_creds(self) -> dict:
-        """What the login box should prefill: the last username entered and
-        whether a password is remembered, so the user need not retype it. The
-        password itself is never handed back to the UI."""
+        """Prefill the login box with the last username AND password for this
+        box, so the user does not retype them. The eye toggle in the UI lets
+        them reveal the password. Stored and served locally only."""
         return {"username": self._user or "admin",
+                "password": self._pw or "",
                 "has_password": bool(self._pw),
                 "authed": bool(self._client and self._client.logged_in),
                 "locked": self._locked}
@@ -271,11 +348,12 @@ class Api:
         """
         from zlts20 import onbox, shell as shmod
         try:
-            sh = shmod.open_shell(HOST, "telnet", username="admin", password="admin")
+            sh = shmod.open_shell(self._host, "telnet", username="admin",
+                                  password="admin", source_ip=self._source or None)
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
         try:
-            res = onbox.clear_login_lockout(sh, device_host=HOST)
+            res = onbox.clear_login_lockout(sh, device_host=self._host)
             if res.get("ok"):
                 self._locked = False
                 self._tried_default = False

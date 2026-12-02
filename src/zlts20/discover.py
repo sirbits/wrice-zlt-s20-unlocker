@@ -251,6 +251,31 @@ def local_links() -> List[Dict[str, str]]:
     return out
 
 
+def device_candidates(timeout: float = 0.5) -> List[Dict[str, str]]:
+    """Detected boxes, one per local link: {host, source, label, kind, up}.
+
+    Each local interface's CPE gateway is a candidate, bound to that interface,
+    so two boxes that share 192.168.1.1 over Wi-Fi and USB-RNDIS both appear and
+    are told apart by their source. Used by the desktop app's box selector.
+    """
+    out: List[Dict[str, str]] = []
+    seen = set()
+    label_of = {"usb": "USB (RNDIS)", "wifi": "Wi-Fi", "lan": "LAN"}
+    for l in local_links():
+        gw = (l.get("gateway") or "").strip()
+        src = (l.get("ip") or "").strip()
+        if not gw or gw == src or (gw, src) in seen:
+            continue
+        seen.add((gw, src))
+        kind = l.get("kind") or ""
+        ports = probe_ports(gw, src, timeout=timeout)
+        up = bool(ports.get("http") or ports.get("telnet_stock")
+                  or ports.get("telnet_nologin"))
+        out.append({"host": gw, "source": src, "kind": kind,
+                    "label": label_of.get(kind, kind or "link"), "up": up})
+    return out
+
+
 def link_targets(link: Optional[str] = None) -> List[Tuple[str, str]]:
     """(host, source_ip) pairs to probe: the CPE gateway of each local link,
     bound to that link's own address.
