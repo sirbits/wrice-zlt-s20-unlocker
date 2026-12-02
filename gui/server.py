@@ -470,6 +470,11 @@ padding:6px 10px;border:1px solid var(--line2);background:var(--panel2);color:va
 .acs-top,.acs-mid{display:grid;grid-template-columns:1fr 1fr;gap:11px;align-items:start}
 .acs-top>.card,.acs-mid>.card{margin:11px 0}
 @media(max-width:900px){.acs-top,.acs-mid{grid-template-columns:1fr}}
+/* ---- shared page header across every console view ---- */
+.view-head{display:flex;align-items:center;justify-content:space-between;
+gap:14px;flex-wrap:wrap;margin:18px 0 10px}
+.view-head h1{margin:0}
+.view-head>.row{gap:9px}
 </style>"""
 
 # Per-view persistence: each page is its own full navigation, so without this a
@@ -533,11 +538,13 @@ show();
 })();
 </script>"""
 
-_LANDING = r"""<div class="wrap"><h1>Console</h1><div class="grid"><a class="card" href="/device" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device controls</h3><div style="font-weight:600;color:var(--ink)">APN, network mode, operator, band, antenna</div></a><a class="card" href="/shell" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device shell</h3><div style="font-weight:600;color:var(--ink)">Root terminal (telnet / SSH)</div></a><a class="card" href="/firmware" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Firmware</h3><div style="font-weight:600;color:var(--ink)">Partitions, dump to Desktop</div></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">TR-069 / ACS</h3><div style="font-weight:600;color:var(--ink)">CWMP ACS, point device</div></a><a class="card" href="/drivers" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Drivers</h3><div style="font-weight:600;color:var(--ink)">USB ports for this unit</div></a></div></div>"""
+_LANDING = r"""<div class="wrap">
+<div class="view-head"><h1>Console</h1></div>
+<div class="grid"><a class="card" href="/device" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device controls</h3><div style="font-weight:600;color:var(--ink)">APN, network mode, operator, band, antenna</div></a><a class="card" href="/unlock" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Carrier unlock</h3><div style="font-weight:600;color:var(--ink)">Read and clear the SIM / network lock</div></a><a class="card" href="/shell" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device shell</h3><div style="font-weight:600;color:var(--ink)">Root terminal (telnet / ADB / SSH)</div></a><a class="card" href="/fs" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Files</h3><div style="font-weight:600;color:var(--ink)">Pull from or push files to the router</div></a><a class="card" href="/firmware" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Firmware</h3><div style="font-weight:600;color:var(--ink)">Partitions, dump to Desktop</div></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">TR-069 / ACS</h3><div style="font-weight:600;color:var(--ink)">CWMP ACS, point the device</div></a><a class="card" href="/drivers" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Drivers</h3><div style="font-weight:600;color:var(--ink)">USB ports for this unit</div></a></div></div>"""
 
 _DEVICE = r"""<div class="wrap">
-<div class="row" style="justify-content:space-between;margin:22px 0 16px">
-<h1 style="margin:0">Device</h1>
+<div class="view-head">
+<h1>Device</h1>
 <div class="row"><span id="dst" class="hint"></span>
 <button class="pri" onclick="loadStatus()">Refresh</button></div></div>
 
@@ -619,7 +626,7 @@ async function loadStatus(){var s=document.getElementById('dst');s.textContent='
   var d=await post('/api/dev/status',{});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}s.textContent='';
   var rows=d.rows||[];var t='';rows.forEach(function(r){t+='<tr><td style="width:150px;color:var(--muted);text-transform:uppercase;font-size:11px;letter-spacing:.5px">'+r[0]+'</td><td><b>'+(r[1]||'-')+'</b></td></tr>';});
   document.getElementById('stat').innerHTML=t||'<tr><td class=sub style=padding:14px>no data</td></tr>';}
-async function setApn(){mark('apn_st',{ok:0,error:'...'});var d=await post('/api/dev/apn',{name:apn_name.value,apn:apn_apn.value,auth:apn_auth.value,user:apn_user.value,password:apn_pass.value});mark('apn_st',d,'APN set');}
+async function setApn(){mark('apn_st',{ok:0,error:'...'});var $=function(i){return document.getElementById(i).value;};var d=await post('/api/dev/apn',{name:$('apn_name'),apn:$('apn_apn'),auth:$('apn_auth'),user:$('apn_user'),password:$('apn_pass')});mark('apn_st',d,'APN set');}
 async function setBearer(){var d=await post('/api/dev/bearer',{preference:document.getElementById('bearer').value});mark('bearer_st',d,'applied');}
 async function scanNet(){var s=document.getElementById('scanres');s.textContent=' scanning (can take 30-60s)...';
   var d=await post('/api/dev/network',{op:'scan'});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}
@@ -693,7 +700,7 @@ loadStatus();loadBands();
 </script>"""
 
 _UNLOCK = r"""<div class="wrap">
-<h1>Carrier unlock</h1>
+<div class="view-head"><h1>Carrier unlock</h1></div>
 <div class="sub" style="margin:-4px 0 16px">Reads the SIM/network lock state over a root shell and, in one click, clears it so the router accepts any operator's SIM. Works across the ZLT S20 family: lock flags and the unlock password are read from the device, not hardcoded.</div>
 <div id="dcache" class="sub" style="margin:-6px 0 12px"></div>
 
@@ -757,7 +764,7 @@ loadStatus();
 </script>"""
 
 _FILES = r"""<div class="wrap">
-<h1>Files</h1>
+<div class="view-head"><h1>Files</h1></div>
 <div class="sub" style="margin:-4px 0 14px">One panel, two directions: pull files off the router or push one to it. Transfers go over TFTP/wget on the device, so nothing extra is needed on the unit.</div>
 <div class="card">
 <div class="cardhead"><h3 style="margin:0">Transfer</h3>
@@ -830,7 +837,7 @@ async function load(path){
   var d=await post('/api/fs/list',{path:CUR});
   var tb=document.querySelector('#tbl tbody');tb.innerHTML='';
   if(!d.ok){st.innerHTML='<span class=bad>'+esc(d.error||'cannot list')+'</span>';return;}
-  var ents=(d.entries||[]).slice().sort(function(a,b){if(!!b.dir-!!a.dir)return b.dir-a.dir;return a.name<b.name?-1:1;});
+  var ents=(d.entries||[]).slice().sort(function(a,b){var ad=a.dir?1:0,bd=b.dir?1:0;if(ad!==bd)return bd-ad;return a.name<b.name?-1:1;});
   st.textContent=ents.length+' items in '+CUR;
   ents.forEach(function(e){
     if(e.name==='.')return;
@@ -1030,8 +1037,8 @@ fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').tex
 </script>"""
 
 _FIRMWARE = r"""<div class="wrap">
-<div class="row" style="justify-content:space-between;margin:22px 0 12px">
-<h1 style="margin:0">Firmware <span class="tag" id="host" style="vertical-align:middle">...</span></h1>
+<div class="view-head">
+<h1>Firmware <span class="tag" id="host" style="vertical-align:middle">...</span></h1>
 <div class="row stoolbar"><button class="pri" onclick="fwList()">List partitions</button>
 <button id="btnDumpAll" onclick="fwDump('')" disabled>Dump all to Desktop</button></div></div>
 <div class="sub" style="margin:0 0 8px"><span id="fwconn" class="mut">root shell: not connected</span><span id="fwst"></span></div>
@@ -1195,7 +1202,7 @@ var PRESET=["InternetGatewayDevice.ManagementServer.URL",
 "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANIPConnection.1.ExternalIPAddress",
 "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID",
 "InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase","InternetGatewayDevice."];
-function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');}
+function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
 // The parameter dropdown adapts to the RPC chosen in the first select:
 // objects (keys ending in '.') for Add/Delete/GetParameterNames, leaf
@@ -1312,8 +1319,8 @@ setInterval(function(){if(!WSOK)refresh();},4000);  // poll only if WS is down
 </script>"""
 
 _DRIVERS = r"""<div class="wrap">
-<div class="row" style="justify-content:space-between;margin:22px 0 12px">
-<h1 style="margin:0">Drivers</h1>
+<div class="view-head">
+<h1>Drivers</h1>
 <div class="row"><span id="drvst" class="hint"></span>
 <button class="pri" onclick="drvLoad()">Refresh</button></div></div>
 <div class="sub">USB drivers for the selected unit, chosen from the interfaces it actually enumerates on Windows. Installing asks for administrator once; nothing is downloaded.</div>

@@ -20,18 +20,18 @@
       (point-device + last-inform; data-model + result-log). All element ids and the
       RPC/preset/files JS preserved; only structure, cardheads and CSS changed.
       Replaced the "&mdash;" in the Files heading (no em dashes in committed text).
+- [x] Console-wide consistency pass: shared `.view-head` header on Device, Unlock,
+      Files, Firmware, Drivers and Landing (Shell/TR-069 keep their own live-status
+      headers, same visual shape). Landing rebuilt to list all seven destinations
+      (added Unlock + Files, which the sidebar already had).
+- [x] nit: TR-069 `esc()` now escapes > as well as & < .
+- [x] nit: `_DEVICE` setApn reads inputs via getElementById, not id-as-global.
+- [x] nit: `_FILES` dir-first sort comparator made explicit (no boolean subtraction).
 
-## Backlog (candidate webui errors - review, do not assume)
+## Backlog
 
-- [ ] `_TR069` `esc()` escapes only & and < , not > . Confirm no context needs > escaped;
-      the other views escape & < > . Low risk (attribute values use quotes), but align.
-- [ ] `_LANDING` cards omit Unlock and Files, while the sidebar lists all seven views.
-      Decide: add the two cards, or leave the landing as a curated subset.
-- [ ] `_DEVICE` `setApn()` reads inputs via bare id-as-global (`apn_name.value`).
-      Works in browsers but fragile; prefer `document.getElementById` for consistency
-      with the rest of the file.
-- [ ] `_FILES` dir-first sort relies on boolean subtraction (`!!b.dir - !!a.dir`).
-      Works, but make the comparator explicit.
+None open. Non-WebSocket views now share the header/grid system; the
+four candidate nits are fixed (see Done).
 
 ## How to continue in a new chat (cheap)
 
