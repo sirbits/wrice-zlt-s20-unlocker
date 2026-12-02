@@ -770,7 +770,10 @@ def ensure_shell(host: Optional[str] = None, *, password: Optional[str] = None,
     if allow_at:
         try:
             from . import atusb
-            at = atusb.start_shell(h, source_ip=source_ip)
+            # No source here on purpose: the AT channel belongs to the unit's
+            # own USB node, so atusb pins the probe to that composite's RNDIS
+            # address instead of whatever route the OS would pick.
+            at = atusb.start_shell(h)
             steps.append("at %s: %s" % (at.get("command") or "probe",
                                         "port %s" % at["port"] if at.get("ok")
                                         else (at.get("error") or "no port")))

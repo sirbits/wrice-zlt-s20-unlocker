@@ -25,33 +25,32 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 # Verified interface map for the normal-mode composite (PID_0582), both boxes.
-# MI -> (interface, which bundled package serves it). The AT/diag/modem
-# interfaces use Microsoft's inbox usbser.sys, which Memory Integrity allows and
-# which gives real COM ports under the device's own default names; the old ZXIC
-# kernel COM drivers are blocked by Memory Integrity on Windows 11, and the
-# WinUSB variant gives no COM ports - both are alternatives only.
+# MI -> (interface, which bundled package serves it). These are raw vendor
+# interfaces, NOT CDC-ACM: bound to usbser.sys a COM port appears but every
+# SET_LINE_CODING is refused, so SetCommState fails with ERROR_GEN_FAILURE and no
+# byte can be exchanged (measured on box2, MI_02/04/05). WinUSB is the binding
+# that works, and the app drives it directly with winusb.dll (zlts20.atusb).
 INTERFACE_MAP = [
     {"mi": "MI_00", "iface": "RNDIS (network)", "driver": "Windows inbox", "pkg": ""},
-    {"mi": "MI_02", "iface": "diag/LOG", "driver": "usbser (COM)", "pkg": "zte-usbser"},
+    {"mi": "MI_02", "iface": "diag/LOG", "driver": "WinUSB", "pkg": "zte-winusb"},
     {"mi": "MI_03", "iface": "ADB", "driver": "WinUSB (Android)", "pkg": "adb-winusb"},
-    {"mi": "MI_04", "iface": "AT", "driver": "usbser (COM)", "pkg": "zte-usbser"},
-    {"mi": "MI_05", "iface": "modem (acm data)", "driver": "usbser (COM)", "pkg": "zte-usbser"},
+    {"mi": "MI_04", "iface": "AT", "driver": "WinUSB", "pkg": "zte-winusb"},
+    {"mi": "MI_05", "iface": "modem (acm data)", "driver": "WinUSB", "pkg": "zte-winusb"},
 ]
 
-# Bundled packages. The shipping set is zte-usbser (inbox usbser.sys -> real COM
-# ports, Memory Integrity safe, verified live on box2's PID_0582 composite) plus
-# adb-winusb for MI_03. zte-winusb is the COM-less WinUSB alternative and
-# zte-serial is the ZXIC kernel driver; both bind the same MIs as zte-usbser, so
-# neither is installed by default.
+# Bundled packages. The shipping set is zte-winusb for the AT/diag/modem
+# interfaces plus adb-winusb for MI_03. zte-usbser is kept only as an
+# alternative a user may force; it binds the same MIs but yields COM ports that
+# cannot be driven at all, so it is never installed by default.
 PACKAGES = [
-    {"name": "zte-usbser", "inf": "zte_usbser.inf",
-     "desc": "AT, diag/LOG and modem as standard COM ports on inbox usbser.sys (HVCI-safe) - primary",
+    {"name": "zte-winusb", "inf": "zte_winusb.inf",
+     "desc": "AT, diag/LOG and modem on WinUSB - the binding the app talks to (primary)",
      "modes": ["normal"], "default": True},
     {"name": "adb-winusb", "inf": "Adb_driver_dev.inf",
      "desc": "Android ADB interface (WinUSB) - for adb over USB",
      "modes": ["normal", "debug"], "default": True},
-    {"name": "zte-winusb", "inf": "zte_winusb.inf",
-     "desc": "alternative: same interfaces on WinUSB (no COM ports) - conflicts with zte-usbser",
+    {"name": "zte-usbser", "inf": "zte_usbser.inf",
+     "desc": "alternative: COM ports, but these interfaces refuse SET_LINE_CODING so they cannot be used",
      "modes": ["normal"], "default": False},
     {"name": "zte-serial", "inf": "zxicser.inf",
      "desc": "ZXIC kernel serial for download/AMT/factory modes; blocked by Memory Integrity in normal mode - advanced",
@@ -103,7 +102,7 @@ def recommended(functions: str = "", idproduct: str = "") -> List[str]:
         pid = pid[2:]
     if pid.zfill(4) == "0256":
         return ["zte-serial"]  # download mode: only the boot/DL ports
-    recs = ["zte-usbser"]
+    recs = ["zte-winusb"]
     if "adb" in f or not f:
         recs.append("adb-winusb")
     return recs

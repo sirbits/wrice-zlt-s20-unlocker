@@ -169,8 +169,8 @@ def cmd_at(args) -> int:
     chans = atusb.channels(args.port)
     if not chans:
         print(json.dumps({"ok": False, "channels": [],
-                          "error": "no ZTE USB interface on this PC has a COM port "
-                                   "(install the zte-usbser driver, or pass --port)"},
+                          "error": "no AT-capable ZTE USB interface found "
+                                   "(install the zte-winusb driver, or pass --port)"},
                          indent=2))
         return 1
     if getattr(args, "send", ""):
@@ -179,8 +179,18 @@ def cmd_at(args) -> int:
                           "command": args.send,
                           "reply": atusb.send(target, args.send)}, indent=2))
         return 0
-    print(json.dumps({"ok": True, "channels": chans,
-                      "identified": [atusb.identify(c) for c in chans]}, indent=2))
+    # Probe the unit's AT-named interfaces (and any unexplained one); leave a
+    # named LOG or ADB pipe alone rather than writing AT into it.
+    probes = [c for c in chans
+              if not c.get("name") or "at" in (c.get("name") or "").lower()]
+    rows = [atusb.identify(c) for c in probes]
+    for c in chans:
+        if c not in probes:
+            rows.append({"path": c["path"], "mi": c.get("mi", ""),
+                         "name": c.get("name", ""),
+                         "skipped": "not an AT interface"})
+    print(json.dumps({"ok": True, "channels": chans, "identified": rows},
+                     indent=2))
     return 0
 
 

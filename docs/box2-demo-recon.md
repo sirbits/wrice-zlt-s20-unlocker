@@ -167,9 +167,24 @@ of them is added by hand any more (section 2).
 ## 9. AT over USB: the shell trigger on box2
 
 box2's AT channel works over the vendor interfaces once they are on WinUSB
-(`zte-winusb` package, MI_02/MI_04/MI_05). usbser COM ports for those
-interfaces open but never answer; MI_04 (`0x04` out, `0x84` in) and MI_05
-(`0x05`/`0x85`) both speak AT, `\r` terminated, drain until 400 ms idle.
+(`zte-winusb` package, MI_02/MI_04/MI_05). MI_04 (`0x04` out, `0x84` in) and
+MI_05 (`0x05`/`0x85`) both speak AT, `\r` terminated, drain until 400 ms idle.
+
+- usbser is NOT an option, measured: bound to `zte_usbser`, COM15 (AT), COM14
+  (LOG) and COM13 (modem) appear and open, but every `SetCommState` fails with
+  ERROR_GEN_FAILURE (31) because the interfaces refuse SET_LINE_CODING - they
+  are raw vendor pipes, not CDC-ACM. WinUSB is the binding that works, which is
+  what `zlts20.atusb` drives through `winusb.dll` (bulk 0x04/0x84), no libusb.
+  `winusb` also needs the handle opened with FILE_FLAG_OVERLAPPED, otherwise
+  `WinUsb_Initialize` returns ERROR_INVALID_HANDLE (6).
+- The device interface GUID per node is not the USB class GUID; it is whatever
+  the bound INF registered (`{EBD41EB1-...}` for `zte-winusb`). `atusb` reads it
+  per device from `...\Enum\USB\VID_19D2&PID_0582&MI_0x\<inst>\Device
+  Parameters`, so any WinUSB INF works.
+- Crosstalk trap, hit and fixed: with the AT channel on USB, probing
+  `192.168.1.1:4719` on the default route reached box1 over Wi-Fi and reported a
+  false success. `atusb` now pins the port probe to this PC's RNDIS address
+  (`own_link_source()`), and the same run correctly reports no port.
 
 - `AT` OK, `AT+CGMM` `S20-V3T-B-P24U02-20210326`, `AT+CGMR`
   `CPE_S20_new_RR_B-P24U02`, `AT+CGSN` `860491052835626`.
@@ -192,12 +207,16 @@ interfaces open but never answer; MI_04 (`0x04` out, `0x84` in) and MI_05
   nothing on the box resolves a bare `busybox` to it). `/tmp` is tmpfs, so it
   dies on reboot and no vendor path restarts it.
 - The app now drives this itself, over the interfaces it finds: `zlts20.atusb`
-  enumerates the ZTE USB interfaces that have a COM port on this PC, proves each
-  one with `AT`, sends `ZTELNET`, and accepts the result only if a port actually
-  opens. `zlts20 at`, `zlts20 at --send`, `zlts20 at --start-shell` and
-  `zlts20 discover --enter` (which falls back to AT after the goform path) all
-  use it. On box2 it correctly ends with "AT answered but no shell port opened",
-  because this build has no `/usr/sbin/telnetd` to run.
+  enumerates the unit's WinUSB (or COM) nodes, labels them by the name the unit
+  gives them, proves the AT one with `AT`, sends `ZTELNET`, and accepts the
+  result only if a port actually opens on the unit's own link. `zlts20 at`,
+  `zlts20 at --send`, `zlts20 at --start-shell` and `zlts20 discover --enter`
+  (which falls back to AT after the goform path) all use it.
+- Live on box2, over MI_04 on WinUSB: `AT` -> `OK`; `AT+CGMM` ->
+  `+CGMM: S20-V3T-B-P24U02-20210326`; `AT+CGMR` ->
+  `+CGMR: CPE_S20_new_RR_B-P24U02`; `AT+ZTELNET=1` -> `+ZTELNET: 1` + `OK`. No
+  port opens afterwards, which is the honest result for this build: its handler
+  runs `/usr/sbin/telnetd`, and this rootfs does not ship that binary.
 - From that root shell the native binary starts as documented in section 8:
   `/dropbear -p 22 -r /etc/dropbear/dropbear_rsa_host_key -P /tmp/dropbear.pid`
   returns 0 and the port answers `SSH-2.0-dropbear_2016.74`. The host keys are
