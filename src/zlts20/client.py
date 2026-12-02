@@ -202,7 +202,12 @@ class ZltClient:
         data = _parse_json(r)
 
         result = str(data.get("result", "")).strip()
-        if result and result not in ("0", "success"):
+        # Most goforms answer "0"/"success"; a few answer a human success string
+        # (e.g. SET_DEVICE_MODE -> "set_devicemode successfully!"), which is still
+        # a success. Treat any result containing "success" as OK, everything else
+        # (incl. box2's generic "failure") as an error.
+        low = result.lower()
+        if result and result not in ("0", "success") and "success" not in low:
             raise ApiError(f"{goform_id} failed: result={result!r} ({data})")
         # A write can rotate the token; pick up a fresh one lazily next time.
         self.token = None

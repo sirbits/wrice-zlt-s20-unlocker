@@ -511,6 +511,10 @@ _DEVICE = r"""<div class="wrap">
 <button onclick="doDevReset()">Reset lockout</button><span id="login_st" class="hint"></span></div>
 <div class="hint" style="margin-top:8px">Sets the password used for firmware / APN / TR-069 / shell. Leave the desktop app empty and sign in here instead.</div></div>
 
+<div class="card"><h3>Recovery</h3>
+<div class="row"><button class="danger" onclick="doExitAmt()">Exit AMT (restore normal mode)</button><span id="amt_st" class="hint"></span></div>
+<div class="hint" style="margin-top:8px">AMT is the modem manufacturing-test mode. In AMT the USB switches to acm,diag only (PID 0201), so RNDIS and the web UI disappear and the unit looks bricked. This sets the device back to normal mode (debug_enable=user), restoring rndis/adb/acm. It only works while the unit is still reachable; once fully in AMT after a reboot, recovery needs diag/QPST or EDL.</div></div>
+
 <div class="card pad0" style="padding:0">
 <table id="stat" data-keep><tr><td class="hint" style="padding:16px">Press Refresh to read the device.</td></tr></table></div>
 
@@ -637,6 +641,10 @@ async function doDevLogin(){var st=document.getElementById('login_st');st.textCo
 async function doDevReset(){var st=document.getElementById('login_st');st.textContent=' resetting...';
   try{var r=await (await fetch('/api/login/reset',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
     st.innerHTML=r&&r.ok?' <span class=ok>lockout cleared</span>':' <span class=bad>'+( (r&&r.error)||'failed')+'</span>';}catch(e){st.innerHTML=' <span class=bad>error</span>';}}
+async function doExitAmt(){if(!confirm('Set the device back to normal mode (debug_enable=user)? This restores RNDIS/web. Run it while the unit is still reachable.'))return;
+  var s=document.getElementById('amt_st');s.textContent=' restoring...';
+  var d=await post('/api/dev/devmode',{mode:'user'});
+  s.innerHTML=d&&d.ok?' <span class=ok>normal mode set; reconnect USB if needed</span>':' <span class=bad>'+( (d&&d.error)||'failed')+'</span>';}
 loadStatus();loadBands();
 </script>"""
 
@@ -1797,6 +1805,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._dev_write("antenna", b))
         elif p == "/api/dev/loginlock":
             self._json(self._dev_write("loginlock", b))
+        elif p == "/api/dev/devmode":
+            self._json(self._dev_write("devmode", b))
         elif p == "/api/device/host":
             self._json(self._device_host_set(b))
         elif p == "/api/device/discover":
@@ -2143,6 +2153,8 @@ class _Handler(BaseHTTPRequestHandler):
                                     b.get("lte_txpower") or None)
             elif kind == "loginlock":
                 res = w.login_lock(b.get("lock_code", ""))
+            elif kind == "devmode":
+                res = w.set_device_mode(b.get("mode", "user") or "user")
             else:
                 return {"ok": False, "error": "unknown op"}
             return {"ok": self._ok(res), "result": res}
