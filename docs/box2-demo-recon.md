@@ -1,0 +1,167 @@
+# box2 (DEMO new_RR_B) live recon: shell access, AMT, boot, endpoints
+
+Verified live 2026-12-02 against the physical box2 unit over USB-RNDIS (egress
+source `192.168.1.178`, IP `192.168.1.1`, root telnet on port 23 from an injected
+busybox telnetd). Firmware `CPE_S20_new_RR_B-P24U02`, BusyBox 1.33.1,
+`uid=0(admin) gid=0(root)`, `Linux TZ 3.4.110-rt140 armv7l`. This is the stripped
+DEMO/Transsion build; box1 is the retail RR21S build. Everything below is what the
+unit actually reports, not assumption. Companion docs: `device-variants.md`
+(identity, MTD map, cross-flash), `AMT.md`.
+
+## 1. Why TZ_CMD_SECURE_LOGIN fails on box2 (definitive)
+
+`TZ_CMD_SECURE_LOGIN` is the SPA's `device_setServer` goform
+(`{goformId:"TZ_CMD_SECURE_LOGIN", telnetdEnable, dropbearEnable}`; the retail
+`set_n` also sends `notCallback:"true"` and `adbEnable` only when enabling adb).
+
+- Login and CSRF are correct: box2 login succeeds (nonce via `GET_RANDOM_LOGIN`
+  goform, no pre-login CSRFToken, write token = LOGIN response `cookie`, writes
+  carry `CSRFToken=sha256(cookie)`). Reads work.
+- The write returns `result:"failure"` for every body tried: 3-field, the SPA's
+  exact 2-field, with `notCallback:"true"`, and in every device mode.
+- Root cause: the goformId exists only in the SPA (`app.js`). The backend does
+  NOT implement it. `strings /bin/goahead` and `/sbin/zte_cpe` contain no
+  `SECURE_LOGIN`, `telnetdEnable`, `dropbearEnable`, or `dropbear` string.
+  goahead holds the goform table (LOGIN, SET_DEVICE_MODE, REMOVE_WHITE_SITE,
+  GET_RANDOM_LOGIN all match) but not this one. Unknown goform -> generic
+  `failure`.
+- box1 (retail) implements the handler, so it works there. This is the
+  box1-vs-box2 split. On box2 it is NOT a body bug and cannot be fixed by
+  changing the request; route box2 off it. (A client fix now accepts human
+  success strings like `set_devicemode successfully!` as success.)
+
+## 2. box2 has no working native shell-daemon start
+
+- The boot hook EXISTS but is broken. `/etc/inittab` = `::sysinit:/etc/rc`.
+  `/etc/rc` lines 308-317:
+  ```
+  #/usr/sbin/telnetd -p 4719 &
+  /sbin/start_telnetd.sh &
+  ...
+  dropbearflag=$(nv get dropbear_enable)
+  if [ "$dropbearflag" == "y" ]; then
+  /etc/rc.d/rc.sshd &
+  fi
+  ```
+- `/sbin/start_telnetd.sh` runs `/usr/sbin/telnetd -p 4719` iff
+  `nv telnetd_enable == y`, but `/usr/sbin/telnetd` is ABSENT.
+- `/etc/rc.d/rc.sshd` is ABSENT (`/etc/rc.d` has only `rc.iptables_filter`,
+  `rc.pptp`, `rc.l2tp_ipsec_psk`, `rc.xl2tpd`). So `dropbear_enable=y` + reboot
+  starts nothing.
+- `/etc` is READ-ONLY (`touch /etc/rc.d/x` -> "Read-only file system"), so the
+  missing scripts cannot be added.
+- No boot script `eval`s an nv value or runs a script from a writable path
+  (checked `/etc/rc`, `/sbin`, `/etc/rc.d`), so there is no hook to graft onto.
+- So on box2's current firmware there is no software endpoint, goform, or nv flag
+  that starts a shell daemon. The DEMO build stripped telnetd, rc.sshd, and the
+  secure-login handler. The mechanism exists only in the retail image (box1).
+
+## 3. dropbear on box2
+
+- `/dropbear` (125460 B, v2016.74) ships in the rootfs and WORKS. Host keys live
+  in `/etc/dropbear/` (`dropbear_rsa_host_key`, `dropbear_dss_host_key`).
+- It is NOT the uploaded busybox; it is box2's own native binary. Starting SSH
+  needs no upload: `/dropbear -p 8357` from any shell. It was observed running as
+  `/dropbear -p 8357 -r /tmp/dbkey` (started by the injection session).
+- Gaps: starting it needs one code execution (a shell), and it does not persist
+  (its `-r /tmp/dbkey` and the process die on reboot; `/tmp` is tmpfs).
+
+## 4. Filesystem / mount facts
+
+- `/tmp` = tmpfs `rw,relatime` (NO noexec): exec from `/tmp` works directly; the
+  old injection `mount -o remount,exec,suid /tmp` was for suid, not exec. Wiped
+  on reboot.
+- `/mnt/userdata` = jffs2 on `/dev/mtdblock7`, `rw,sync,nosuid,noexec,relatime`
+  (NOEXEC), remounted noexec again at `/etc/rc:367`. Writable but cannot exec.
+- `/etc` (rootfs) read-only.
+- `/etc_rw` and `/mnt/userdata/etc_rw/` are writable (nv store, some runtime
+  state); nv files at `/mnt/userdata/etc_rw/nv/` (`main/`, `backup/`, `nvshow`).
+- `nv` tool usage: `cfg [get name] [getro name] [set name=value] [unset name]
+  [show] [erase] [save] [restore]`.
+
+## 5. Clean upload endpoints (no injection) and where files land
+
+box2 cgi handlers (from goahead strings): `cgi-bin/sys_update/`, `cgi-bin/upload/`,
+`cgi-bin/httpshare/`, `cgi-bin/fw_update/`, `cgi-bin/export_update/`,
+`cgi-bin/export_tcpdump/` (WEBS_CGI_SYS_UPDATE_UPLOAD / FW_UPDATE_UPLOAD /
+FIRMWARE_UPLOAD / EXPORT_UPLOAD / EXPORT_TCPDUMP / REQUEST).
+
+- `POST /cgi-bin/sys_update/<name>` field `file` -> `{"result":"success"}`,
+  authenticated, NO CSRF. The SPA `.img/.bin` + 1-30 MB checks are client-side
+  only (it accepted a 59-byte blob). But `<name>` does NOT control the path: the
+  file always lands at the FIXED, persistent `/mnt/userdata/tz_upgrade_file_path/
+  V3Tupdatefile`. Staging only; the flash/apply is a separate trigger
+  (`/bin/tz_upgrade_client`, `/bin/auto_upgrade`, `/sbin/auto_upgrade_check.sh`).
+- A second probe landed the body at a RANDOM temp name
+  `/mnt/userdata/var/cgiXXXXXX` (CGI multipart buffer). Either way: persistent
+  store, not `/tmp`, not a path we choose, and never executed.
+- `/cgi-bin/upload/` returned a CGI error; `/cgi-bin/httpshare/` returned
+  `{"result":"failure","reason":"data_lost"}` (wants more fields).
+- Config import name is `configupdate.zip`; config export is
+  `export_sys_config.bin` (decoded by `config_bin.py`). `/etc/rc:36` moves
+  `/etc/configupdate.zip` to `/mnt/userdata/tz_upgrade_file_path` at boot.
+- No cron daemon was found (no write-triggered exec).
+- Net: a clean file-write primitive exists but gives no path control and no
+  execution, so it cannot drop and run a busybox/dropbear.
+
+## 6. box2 first-exec: exhaustive negative
+
+Every non-injection path to the FIRST code execution was tested and fails:
+TZ_CMD_SECURE_LOGIN (no handler); nv flip + reboot (no telnetd, no rc.sshd,
+nothing reads dropbear_enable to a working script); SET_DEVICE_MODE debug/factory
+(does not start adbd; USB functions unchanged); the clean upload endpoints (random
+or fixed non-executed temp paths); no cron. So the only levers that actually
+execute code on box2 are: (a) injection (`REMOVE_WHITE_SITE` ids
+`1 $(cmd)`, the original wrice method) as a one-time bootstrap, then start native
+`/dropbear` for clean SSH on 8357; (b) reflash box1's retail firmware (identical
+hardware, byte-identical MTD map); (c) the firmware updater with a crafted package
+(brick risk). `send_at_tools` (the current code's AT injection) is NOT even
+present in box2's SPA.
+
+## 7. AMT mode (engineering/manufacturing test)
+
+- `SET_DEVICE_MODE` goform (goahead `zte_mgmt_set_devicemode`, AUTHENTICATED,
+  field `debug_enable` in `user|debug|factory|amt`) works on box2 and answers
+  `"set_devicemode successfully!"`. There is also a `/bin/zte_amt` binary
+  (37164 B) and `/bin/zte_bip`.
+- What AMT is: modem Assembly/Manufacturing Test. goahead strings: `g_amtCommNvCfg`,
+  `lte_amt_bands`, `amt_write_nv_item`, `amt_write_test_flag_item`, `amtnv.c`.
+- nv profile (read live, these are DEFAULTS, not an active flag):
+  `usb_devices_amt=acm,diag`, `PID_AMT=0201`, `usb_acm_num_amt=2`,
+  `lte_amt_bands=68,0,8,0,160,1,0,0,0`.
+- Why it bricks: in AMT the USB gadget switches to `acm,diag` only (PID 0201),
+  dropping RNDIS and ADB. The network and web UI disappear; only a diag/acm
+  serial pair remains. The unit is not dead, just unreachable by normal means.
+- Normal USB composition (verified now): `rndis,diag,adb,acm`, `debug_enable`
+  empty.
+- Exit while STILL reachable: `SET_DEVICE_MODE debug_enable=user` restores the
+  normal gadget. Wired into `amt.switch_mode(client,"user")` and the GUI Device
+  page (Recovery -> Exit AMT). `amt` is refused by the code on purpose.
+- Exit once FULLY in AMT (rebooted, acm,diag only): the web path is gone, so the
+  button cannot help. Recovery is over the diag port. The vendor `AmtTool.exe`
+  ("Switch to Normal") does this but is Enigma-packed; `strings` on it yields
+  nothing, so its wire protocol cannot be lifted statically. An open replacement
+  would be a QCDM/diag NV write that restores the USB-composition NV, but the
+  exact NV item is not yet identified (would need an AmtTool USB capture or deeper
+  modem-NV recon, likely via `/bin/zte_amt`). NOT implemented.
+- debug and factory modes do NOT start a shell daemon (tested: no adbd, functions
+  unchanged). They are not a shell path. NEVER switch to amt: it bricks.
+
+## 8. Core binaries (box2)
+
+`/bin/goahead` (344640 B, web/goform backend) + `/bin/webs` launcher;
+`/sbin/zte_cpe` (675536 B, core daemon); `/bin/zte_volte_main` (746408);
+`/bin/zte_amt`, `/bin/zte_bip`, `/bin/zte_pcs`, `/bin/zte_log_agent`;
+`/bin/auto_upgrade`, `/bin/tz_upgrade_client`, `/sbin/auto_upgrade_check.sh`.
+`/dropbear` at `/`. No `/usr/sbin/telnetd`, no `/etc/rc.d/rc.sshd`, no adbd.
+
+## 9. Login / CSRF recap (both boxes)
+
+`POST /reqproc/proc_post goformId=LOGIN`, `username=Base64(account)`,
+`password=Base64(sha256hex(nonce+pw))`, `result:"0"` = success. box1 nonce via
+`get_random_login` proc_get cmd + raw CSRFToken on writes; box2 nonce via
+`GET_RANDOM_LOGIN` goform, NO pre-login CSRFToken, and writes use
+`CSRFToken=sha256(cookie)` where cookie is the LOGIN response token (its
+`get_token` cmd stays empty). A non-incrementing `result:"1"`/`"3"` means the
+REQUEST is malformed, not wrong credentials. See `client.py` and
+`device-variants.md`.
