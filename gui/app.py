@@ -276,7 +276,7 @@ class Api:
                     opened = False
             print("management console:", full)
             if opened:
-                self._alert("Opened " + full + " in your browser.")
+                self._alert("Opened the web console in your browser.")
             else:
                 self._alert("Could not open a browser. Open this URL manually: " + full)
         except Exception as e:  # noqa: BLE001

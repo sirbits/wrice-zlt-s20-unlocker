@@ -483,6 +483,8 @@
     var t = document.getElementById("toast");
     if(!t){ t = document.createElement("div"); t.id="toast";
       t.style.cssText="position:fixed;left:6px;right:44px;bottom:6px;z-index:9;"
+        +"box-sizing:border-box;max-width:calc(100% - 50px);"
+        +"word-break:break-word;overflow-wrap:anywhere;white-space:normal;"
         +"padding:9px 11px;border:1px solid var(--rim);"
         +"border-radius:var(--rad-in);"
         +"-webkit-backdrop-filter:blur(26px) saturate(190%);"
