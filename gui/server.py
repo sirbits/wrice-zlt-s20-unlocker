@@ -29,7 +29,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from zlts20.client import ZltClient
 from zlts20 import shell as shmod
@@ -113,6 +113,14 @@ class _State:
         self.device_source = ""
         self.username = "admin"
         self.password = password
+        # Credentials are per device, not global: each box (keyed by the same
+        # (host, source) identity the switcher uses, since two boxes can share
+        # 192.168.1.1 over different links) keeps its own username/password, so
+        # switching between boxes needs no re-typing. Kept in memory only, never
+        # written to disk. A box swapped onto the same link keeps the old key,
+        # so its stored password may be wrong - login then reports a wrong
+        # password (not a lockout) and the next sign-in overwrites it.
+        self._creds: Dict[Tuple[str, str], Tuple[str, Optional[str]]] = {}
         self.lock = threading.Lock()
         self.shell = None                  # the one device shell, shared
         self.shell_transport = ""
@@ -122,6 +130,23 @@ class _State:
         self._auth_err = ""
         self.login_lock = threading.RLock()
         self.acs = acsmod.Acs()
+
+    def cred_key(self) -> Tuple[str, str]:
+        """Identity a credential is stored under: the device and its link."""
+        return (self.device_host or "", self.device_source or "")
+
+    def remember_creds(self) -> None:
+        """Save the active username/password under the current device's key."""
+        self._creds[self.cred_key()] = (self.username, self.password)
+
+    def load_creds(self) -> None:
+        """Make the active username/password the ones saved for this device.
+
+        An unknown device falls back to username 'admin' and no password (so the
+        user enters it), never another box's password.
+        """
+        un, pw = self._creds.get(self.cred_key(), ("admin", None))
+        self.username, self.password = un, pw
 
     def client(self) -> ZltClient:
         c = ZltClient(self.device_host, timeout=6.0,
@@ -1703,6 +1728,7 @@ class _Handler(BaseHTTPRequestHandler):
         if p == "/api/login":
             self.state.username = (b.get("username", "") or "admin").strip() or "admin"
             self.state.password = b.get("password", "") or ""
+            self.state.remember_creds()        # this box keeps its own credentials
             # a new password means a new (single) attempt is allowed
             self.state._authed, self.state._auth_at = None, 0.0
             self.state._auth_err = ""
@@ -2588,8 +2614,10 @@ class _Handler(BaseHTTPRequestHandler):
         src = source or None
         with self.state.lock:
             self._shell_close_locked()        # drop any shell bound to the old host
+            self.state.remember_creds()       # keep the box we're leaving
             self.state.device_host = host
             self.state.device_source = source
+            self.state.load_creds()           # restore this box's own (or defaults)
             self.state._authed, self.state._auth_at = None, 0.0
             self.state._auth_err = ""
             hosts = getattr(self.state, "device_hosts", None)
