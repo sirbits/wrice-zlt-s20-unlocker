@@ -192,6 +192,20 @@ class _State:
             self._authed, self._auth_at, self._auth_err = c, 0.0, ""
             return c
 
+    def read_client(self) -> ZltClient:
+        """A client for READS: logged in when possible, else anonymous.
+
+        Demo-Webs / stripped variants serve reads without a login, and a box
+        whose password has not been entered yet must still show its data - a
+        failed or absent login must never blank the page or read the WRONG box.
+        Writes still go through logged_client(), which requires a real login.
+        """
+        try:
+            return self.logged_client()
+        except Exception:  # noqa: BLE001 - fall back to an anonymous, bound read
+            return ZltClient(self.device_host, timeout=6.0,
+                             source_ip=self.device_source or None)
+
 
 def _page(title: str, body: str, dev: str = "") -> bytes:
     tl = title.lower()
@@ -2060,7 +2074,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _dev_status(self):
         try:
             from zlts20 import commands
-            c = self.state.logged_client()
+            c = self.state.read_client()
             rd = commands.Reads(c)
             sig, bc = rd.signal(), rd.band_cell()
             ap, dv = rd.apn(), rd.device()
@@ -2122,7 +2136,7 @@ class _Handler(BaseHTTPRequestHandler):
         wrong source is why an applied lock looked like it had no effect.
         """
         try:
-            c = self.state.logged_client()
+            c = self.state.read_client()
             out = {"ok": True, "supported": [], "locked": [], "state": "",
                    "source": "proc_get"}
             try:
