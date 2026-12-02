@@ -337,6 +337,7 @@ class Api:
         return {"username": self._user or "admin",
                 "password": self._pw or "",
                 "has_password": bool(self._pw),
+                "host": self._host, "source": self._source,
                 "authed": bool(self._client and self._client.logged_in),
                 "locked": self._locked}
 

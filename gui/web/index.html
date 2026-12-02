@@ -189,7 +189,7 @@
   /* ---- login overlay (shown when auto-login fails) ---- */
   .login{
     position:absolute; inset:0; z-index:5; display:none;
-    flex-direction:column; justify-content:center; gap:7px; overflow:auto;
+    flex-direction:column; justify-content:center; gap:6px; overflow-y:auto;
     padding:12px 14px; border-radius:var(--rad-in);
     border:1px solid var(--rim);
     background:linear-gradient(160deg,#ffffff,#fbf7f4);
@@ -201,6 +201,9 @@
     background:linear-gradient(160deg,#20252c,#171b21);
   }
   .login.show{display:flex}
+  /* never let a control be squeezed; the box scrolls if it is too tall */
+  .login > *{flex:0 0 auto}
+  .login.tall{justify-content:flex-start}
   .login h3{margin:0; font:800 13px/1.1 var(--sans); color:var(--ink)}
   .login p{margin:0; font:500 10px/1.4 var(--sans); color:var(--muted)}
   .login .f{display:flex; gap:6px}
@@ -377,6 +380,8 @@
                               : "Router login (sign in to run operations)";
   }
   // Fill the box selector; shown only when more than one box is detected.
+  // Crucially it preselects the box the backend is ACTUALLY bound to, so the
+  // dropdown can never show one box while login is sent to another.
   async function populateDevices(){
     var a = window.pywebview && window.pywebview.api;
     var sel = document.getElementById("devsel"), row = document.getElementById("devrow");
@@ -389,15 +394,26 @@
       return '<option value="'+d.host+'|'+(d.source||'')+'">'+dot+d.host+' ('+(d.label||'link')+')</option>';
     }).join("");
     row.style.display = list.length > 1 ? "flex" : "none";
+    // Match the dropdown to the bound box; if none matches (first run), take
+    // the first option and bind the backend to it so the UI never lies.
+    var cur = {};
+    try{ if (a && a.get_creds) cur = (await a.get_creds()) || {}; }catch(e){}
+    var want = (cur.host || "") + "|" + (cur.source || "");
+    if ([].slice.call(sel.options).some(function(o){return o.value===want;})){
+      sel.value = want;
+    } else {
+      sel.selectedIndex = 0;
+      await bindSelectedDevice();     // sync backend + creds to the shown box
+    }
   }
-  // Prefill the login box with this box's remembered username + password.
+  // Prefill the login box with the CURRENT box's remembered username+password.
   async function fillCreds(){
     var a = window.pywebview && window.pywebview.api;
     try{
       if (a && a.get_creds){
         var c = await a.get_creds();
         if (c){
-          if (c.username) document.getElementById("un").value = c.username;
+          document.getElementById("un").value = c.username || "admin";
           document.getElementById("pw").value = c.password || "";
           document.getElementById("login_hint").textContent = c.has_password
             ? "Saved login for this box is filled in. Edit it to change."
@@ -410,16 +426,23 @@
     await populateDevices();
     await fillCreds();
     document.getElementById("err").textContent = "";
-    document.getElementById("login").classList.add("show");
+    var box = document.getElementById("login");
+    box.classList.add("show");
+    // top-align + scroll when the content is taller than the window
+    box.classList.toggle("tall", box.scrollHeight > box.clientHeight + 2);
   }
   function closeLogin(){ document.getElementById("login").classList.remove("show"); }
-  // Picking a box binds its link and loads that box's own saved credentials.
-  async function onPickDevice(){
+  // Bind the backend to whatever box the dropdown shows, then load its creds.
+  async function bindSelectedDevice(){
     var a = window.pywebview && window.pywebview.api;
     var v = String(document.getElementById("devsel").value).split("|");
     try{ if (a && a.set_device){ await a.set_device(v[0], v[1] || ""); } }catch(e){}
-    await fillCreds();
     window.__authed = false; updateLoginBtn();
+  }
+  // Picking a box in the dropdown: bind it, load its saved creds, re-read.
+  async function onPickDevice(){
+    await bindSelectedDevice();
+    await fillCreds();
     refresh();
   }
   // Eye toggle: reveal or mask the password.
