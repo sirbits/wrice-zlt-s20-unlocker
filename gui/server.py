@@ -2068,12 +2068,22 @@ class _Handler(BaseHTTPRequestHandler):
             rd = commands.Reads(c)
             sig, bc = rd.signal(), rd.band_cell()
             ap, dv = rd.apn(), rd.device()
+            # Variant fallbacks, read from this box's own bound client only:
+            # the Demo-Webs build has no wa_inner_version (use cr_version) and
+            # no lte_rsrp (use rssi). Never another box's reading.
+            fw = dv.get("wa_inner_version", "") or dv.get("cr_version", "")
+            rsrp = sig.get("lte_rsrp", "")
+            if not str(rsrp).strip():
+                try:
+                    rsrp = str(c.get("rssi") or "")
+                except Exception:  # noqa: BLE001
+                    rsrp = ""
             rows = [
                 ("device", (dv.get("cr_version", "") + "  " + dv.get("imei", "")).strip()),
-                ("firmware", dv.get("wa_inner_version", "")),
+                ("firmware", fw),
                 ("imsi / iccid", (dv.get("sim_imsi", "") + "  " + dv.get("iccid", "")).strip()),
                 ("apn", (ap.get("wan_apn", "") + "  (" + ap.get("apn_mode", "") + ")").strip()),
-                ("rsrp / rsrq", sig.get("lte_rsrp", "") + "  /  " + sig.get("lte_rsrq", "")),
+                ("rsrp / rsrq", (str(rsrp) + "  /  " + sig.get("lte_rsrq", "")).strip()),
                 ("band", (bc.get("lte_band", "") + "  active " + bc.get("wan_active_band", "")).strip()),
                 ("net mode", bc.get("net_select_mode", "")),
                 ("band lock", (bc.get("band_state", "") + "  " + bc.get("band_list", "")).strip()),

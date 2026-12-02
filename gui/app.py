@@ -387,19 +387,31 @@ class Api:
                 info = devices.identify(c, web)
                 ti = devices.true_identity(info)
                 raw = info.raw
+                # Signal: lte_rsrp on LTE builds, else rssi (the Demo-Webs
+                # variant reports rssi, not lte_rsrp). Read from the bound
+                # client only, so it is THIS box's reading, never the other's.
                 rsrp = ""
-                try:
-                    sig = c.get("lte_rsrp")
-                    rsrp = str(sig) if sig else ""
-                except Exception:
-                    pass
+                for key in ("lte_rsrp", "rssi"):
+                    try:
+                        v = c.get(key)
+                        if v and str(v).strip():
+                            rsrp = str(v).strip()
+                            break
+                    except Exception:  # noqa: BLE001
+                        pass
                 needs_login = not c.logged_in and not self._locked
+                # Firmware: the wa_inner_version string on full builds, else the
+                # cr_version this box reports (the Demo-Webs variant has no
+                # wa_inner_version). n/a when the box genuinely exposes neither.
+                fw = info.software.firmware or info.hardware.cr_version
+                if not fw:
+                    fw = "login for firmware" if needs_login else "n/a"
+                apn = raw.get("wan_apn", "") or ("login for APN" if needs_login else "n/a")
                 snap = {
                     "model": ti.get("model", "ZLT S20"),
                     "device": f"{ti.get('model','?')} / {ti.get('board','?')}",
-                    "fw": info.software.firmware or (
-                        "login for firmware" if needs_login else "unknown"),
-                    "apn": raw.get("wan_apn", "") or "unknown",
+                    "fw": fw,
+                    "apn": apn,
                     "rsrp": rsrp or "--",
                     "bars": _signal_bars(rsrp),
                     "reachable": bool(info.hardware.cr_version),
