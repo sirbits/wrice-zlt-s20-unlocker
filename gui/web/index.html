@@ -286,9 +286,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="3.2"/><path d="M11.3 11.3L20 20m-3 0h3v-3"/><path d="M9 12.2a5 5 0 00-5 5V20"/></svg></button>
     <button class="btn" title="Carrier unlock" onclick="guardedAPI('unlock')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 017.5-1.9"/></svg></button>
-    <button class="btn" title="Files: browse, download, upload" onclick="guardedAPI('files')">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.6A2 2 0 015.5 5.6h3.1l1.8 2h7.1a2 2 0 012 2v6.8a2 2 0 01-2 2H5.5a2 2 0 01-2-2z"/></svg></button>
-    <button class="btn" title="Console: band lock, unlock, files" onclick="guardedAPI('console')">
+    <button class="btn" title="Console: band lock, files, unlock, TR-069" onclick="guardedAPI('console')">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg></button>
   </nav>
 
@@ -326,7 +324,9 @@
         dot.style.background = d.reachable ? "var(--ok)" : "var(--bad)"; }
       window.__authed = !!d.authed;
       updateLoginBtn();
-      // The user signs in themselves; don't force the box open on every read.
+      // Login is the first page: on launch, open it once if not signed in. The
+      // user signs in themselves; after that we don't force it open on reads.
+      if (!d.authed && !window.__loginShownOnce){ window.__loginShownOnce = true; openLogin(); }
       // Reflect the signed-in state, and surface a lockout if there is one.
       if (d.authed){ document.getElementById("login").classList.remove("show"); }
       if (d.locked){
