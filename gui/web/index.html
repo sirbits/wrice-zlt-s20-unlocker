@@ -281,7 +281,7 @@
     </div>
 
     <div class="login" id="login">
-      <h3>Router login <span id="login_hint" class="sub">sign in to run operations</span></h3>
+      <h3>Router login</h3>
       <div class="f stk" id="devrow" style="display:none">
         <label class="lbl">Device</label>
         <select id="devsel" onchange="onPickDevice()"></select>
@@ -419,9 +419,6 @@
         if (c){
           document.getElementById("un").value = c.username || "admin";
           document.getElementById("pw").value = c.password || "";
-          var hint = document.getElementById("login_hint");
-          if (hint) hint.textContent = c.has_password
-            ? "saved — edit to change" : "sign in to run operations";
         }
       }
     }catch(e){}
