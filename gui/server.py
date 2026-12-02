@@ -57,18 +57,25 @@ def _readings() -> Dict[str, Dict]:
         return {}
 
 
-def _save_reading(host: str, kind: str, data: Dict) -> None:
+def _dev_key(host: str, source: str) -> str:
+    # Two units can share an IP (both 192.168.1.1) on different links; the egress
+    # source_ip is what tells them apart, so readings are keyed by both.
+    return f"{host or ''}|{source or ''}"
+
+
+def _save_reading(host: str, source: str, kind: str, data: Dict) -> None:
     try:
         READINGS.parent.mkdir(parents=True, exist_ok=True)
         allr = _readings()
-        allr.setdefault(host, {})[kind] = {"ts": time.time(), "data": data}
+        allr.setdefault(_dev_key(host, source), {})[kind] = {
+            "ts": time.time(), "data": data}
         READINGS.write_text(json.dumps(allr, indent=1), encoding="utf-8")
     except Exception:  # noqa: BLE001
         pass
 
 
-def _saved_reading(host: str, kind: str) -> Optional[Dict]:
-    return (_readings().get(host) or {}).get(kind)
+def _saved_reading(host: str, source: str, kind: str) -> Optional[Dict]:
+    return (_readings().get(_dev_key(host, source)) or {}).get(kind)
 
 
 class _SharedShell:
@@ -2543,7 +2550,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._shell_close_locked()
             try:
                 sh, transport, login, meta = disc.ensure_shell(
-                    self.state.device_host, password=self.state.password)
+                    self.state.device_host, password=self.state.password,
+                    source_ip=self.state.device_source or None)
                 banner = sh.exec("uname -a; id")
                 if meta["host"] and meta["host"] != self.state.device_host:
                     self.state.device_host = meta["host"]
@@ -2563,7 +2571,10 @@ class _Handler(BaseHTTPRequestHandler):
         from zlts20 import discover as disc
         st = self.state
         try:
-            sh, transport, login = disc.open_shell(st.device_host, timeout=6.0)
+            sh, transport, login = disc.open_shell(
+                st.device_host, timeout=6.0,
+                source_ip=st.device_source or None,
+                password=st.password or None)
             banner = sh.exec("uname -a; id")
             st.shell, st.shell_transport = sh, transport
             return {"ok": True, "transport": transport, "login": login,
@@ -2746,7 +2757,8 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 from zlts20 import discover as disc
                 sh, transport, login = disc.open_shell(host, timeout=6.0,
-                                                       source_ip=src)
+                                                       source_ip=src,
+                                                       password=pw or None)
                 st.shell, st.shell_transport = sh, transport
                 return _SharedShell(sh, st.shell_lock)
             except Exception as e:  # noqa: BLE001
@@ -2853,14 +2865,14 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 pass
 
-    def _offline_reading(self, host: str, why: str) -> Dict:
+    def _offline_reading(self, host: str, source: str, why: str) -> Dict:
         """Answer from the saved reading when the unit cannot be reached.
 
         A unit can be powered down or on a link that is not up; showing the last
         reading it did provide (clearly marked, and per device) beats an empty
         page, as long as it is never presented as live.
         """
-        saved = _saved_reading(host, "unlock")
+        saved = _saved_reading(host, source, "unlock")
         if not saved:
             return {"ok": False, "live": False, "host": host, "error": why}
         data = dict(saved.get("data") or {})
@@ -2880,17 +2892,18 @@ class _Handler(BaseHTTPRequestHandler):
         from zlts20 import simunlock
         st = self.state
         host = st.device_host
+        source = st.device_source or ""
         sh = None
         try:
             sh = self._open_root_telnet()
             res = simunlock.unlock(sh) if do else simunlock.read_status(sh)
             if isinstance(res, dict) and not res.get("error"):
-                _save_reading(host, "unlock", res)
+                _save_reading(host, source, "unlock", res)
             out = dict(res or {})
             out.update({"live": True, "host": host})
             return out
         except Exception as e:  # noqa: BLE001
-            return self._offline_reading(host, str(e))
+            return self._offline_reading(host, source, str(e))
         finally:
             try:
                 if sh:
