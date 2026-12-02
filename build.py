@@ -11,6 +11,7 @@ Pass --onefile for a single portable exe (slower first start, unpacks to temp).
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -47,8 +48,14 @@ def main() -> int:
         "--noconfirm",
         "--paths", str(ROOT / "src"),
         "--onefile" if args.onefile else "--onedir",
-        str(ENTRY),
     ]
+    # Bundle the USB driver packages as real files next to the exe, so pnputil
+    # can install them at runtime (they must be on disk, not inside the PYZ).
+    # PyInstaller add-data uses the OS path separator between src and dest.
+    drivers = ROOT / "drivers"
+    if drivers.is_dir():
+        cmd += ["--add-data", "%s%s%s" % (drivers, os.pathsep, "drivers")]
+    cmd.append(str(ENTRY))
     print("running:", " ".join(cmd))
     proc = subprocess.run(cmd, cwd=ROOT)
     if proc.returncode == 0:

@@ -1,0 +1,437 @@
+;*****************************************************************************
+; Windows Virtual Serial Port Setup File
+; Copyright (c) 2016 ZXIC Corporation
+; Manufacturer: ZXIC Corporation
+;
+; This INF file installs a virtual COM port on 32-bit and 64-bit Windows OS, such as Windows XP, Vista, Win7 and Win8.
+;*****************************************************************************
+
+
+[Version]
+signature  = "$WINDOWS NT$"
+Class      = Ports
+Provider   = %ZXIC%
+ClassGuid  = {4D36E978-E325-11CE-BFC1-08002BE10318}
+DriverVer  = 02/20/2019,2.1.0.8
+CatalogFile = zxicser.cat
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[SourceDisksNames.x86]
+1000 = %ZXICSRCDISK%,,,\i386
+
+[SourceDisksNames.amd64]
+1000 = %ZXICSRCDISK%,,,\amd64
+[SourceDisksFiles]
+Boot_driver_dev.sys = 1000,,
+Trap_driver_dev.sys = 1000,,
+Nmea_driver_dev.sys = 1000,,
+Diag_driver_dev.sys = 1000,,
+Updt_driver_dev.sys = 1000,,
+Gps_driver_dev.sys = 1000,,
+Data_driver_dev.sys = 1000,,
+AMT_driver_dev.sys  = 1000,,
+
+[DestinationDirs]
+DefaultDestDir = 12
+ZXICportIns_DL.NT.Copy=12
+ZXICportIns_Trap.NT.Copy=12
+DevInstall_AT.NT.Copy=12
+DevInstall_Log.NT.Copy=12
+DevInstall_Updt.NT.Copy=12
+DevInstall_Gps.NT.Copy=12
+DevInstall_Data.NT.Copy=12
+DevInstall_AMT.NT.Copy=12
+
+
+[Manufacturer]
+%ZXIC% = ZXICcomSerialPort,NTamd64
+
+
+[ZXICcomSerialPort]
+;;;;DL interface;;;;;
+%ZXICBootLoader19D20256_00% = ZXICportIns_DL, USB\VID_19D2&PID_0256&MI_00
+%ZXICBootLoader19D20256_01% = ZXICportIns_DL, USB\VID_19D2&PID_0256&MI_01
+%ZXICBootLoader19D20256_00% = ZXICportIns_DL, USB\VID_12FF&PID_12FF&MI_00
+%ZXICBootLoader19D20256_01% = ZXICportIns_DL, USB\VID_12FF&PID_12FF&MI_01
+
+;;;;trap interface;;;;;
+%ZXICTrap19D20197_00% = ZXICportIns_Trap, USB\VID_19D2&PID_0197&MI_00
+%ZXICTrap19D20197_01% = ZXICportIns_Trap, USB\VID_19D2&PID_0197&MI_01
+
+;;;;AT interface;;;;;
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0540&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0199&MI_00
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0194&MI_02
+%DeviceDesc_NMEA_2% = DevInstall_AT, USB\VID_19D2&PID_0194&MI_05
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0511&MI_00
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0528&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0532&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0533&MI_00
+%DeviceDesc_AMT% = DevInstall_AT, USB\VID_19D2&PID_0201&MI_00
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0538
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_FF9D&MI_03
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_FF9C&MI_03
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0534&MI_00
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0535&MI_00
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0536&MI_02
+;%DeviceDesc_NMEA_2% = DevInstall_AT, USB\VID_19D2&PID_0536&MI_05
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0543&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0555&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0573&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0579&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0581&MI_04
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0582&MI_04
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0583&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_05C6&PID_9215&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_2007&PID_1029
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_2CB7&PID_0001&MI_0
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_12FF&MI_01
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_13FF&MI_01
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_0525&PID_A4A7
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_0525&PID_A4A6
+
+;;;;Log interface;;;;;
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0540&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0199&MI_03
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0511&MI_03
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0528&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0532&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0201&MI_02
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_FF9D&MI_02
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_FF9C&MI_02
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0533&MI_03
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0534&MI_01
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0535&MI_03
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0536&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0194&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0543&MI_05
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0555&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0573&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0579&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0581&MI_02
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0582&MI_02
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_1479&MI_03
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_05C6&PID_9215&MI_00
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_2CB7&PID_0001&MI_0
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_12FF&MI_03
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_13FF&MI_03
+
+
+;;;;Update interface;;;;;
+%DeviceDesc_UPDT% = DevInstall_Updt, USB\VID_19D2&PID_0199&MI_05
+;%DeviceDesc_UPDT% = DevInstall_Updt, USB\VID_19D2&PID_0536&MI_07
+%DeviceDesc_UPDT% = DevInstall_Updt, USB\VID_19D2&PID_0532&MI_07
+%DeviceDesc_UPDT% = DevInstall_Updt, USB\VID_19D2&PID_0579&MI_05
+
+
+;;;;Gps interface;;;;;
+%DeviceDesc_GPS% = DevInstall_Gps, USB\VID_19D2&PID_0543&MI_04
+
+
+;;;;Data interface;;;;;
+%ZXICDATADEV% = DevInstall_Data, USB\VID_19D2&PID_0573&MI_06
+
+;;;;AMT interface;;;;;
+%DeviceDesc_AMT% = DevInstall_AMT, USB\VID_2CB7&PID_0001&MI_0
+
+
+
+[ZXICcomSerialPort.NTamd64]
+;;;;DL interface;;;;;
+%ZXICBootLoader19D20256_00% = ZXICportIns_DL, USB\VID_19D2&PID_0256&MI_00
+%ZXICBootLoader19D20256_01% = ZXICportIns_DL, USB\VID_19D2&PID_0256&MI_01
+%ZXICBootLoader19D20256_00% = ZXICportIns_DL, USB\VID_12FF&PID_12FF&MI_00
+%ZXICBootLoader19D20256_01% = ZXICportIns_DL, USB\VID_12FF&PID_12FF&MI_01
+
+;;;;trap interface;;;;;
+%ZXICTrap19D20197_00% = ZXICportIns_Trap, USB\VID_19D2&PID_0197&MI_00
+%ZXICTrap19D20197_01% = ZXICportIns_Trap, USB\VID_19D2&PID_0197&MI_01
+
+;;;;AT interface;;;;;
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0540&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0199&MI_00
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0194&MI_02
+%DeviceDesc_NMEA_2% = DevInstall_AT, USB\VID_19D2&PID_0194&MI_05
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0511&MI_00
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0528&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0532&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0533&MI_00
+%DeviceDesc_AMT% = DevInstall_AT, USB\VID_19D2&PID_0201&MI_00
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0538
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_FF9D&MI_03
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_FF9C&MI_03
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0534&MI_00
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0535&MI_00
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0536&MI_02
+;%DeviceDesc_NMEA_2% = DevInstall_AT, USB\VID_19D2&PID_0536&MI_05
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0543&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0555&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0573&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0579&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0581&MI_04
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0582&MI_04
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_0583&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_05C6&PID_9215&MI_02
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_2007&PID_1029
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_2CB7&PID_0001&MI_0
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_12FF&MI_01
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_19D2&PID_13FF&MI_01
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_0525&PID_A4A7
+%DeviceDesc_NMEA% = DevInstall_AT, USB\VID_0525&PID_A4A6
+
+;;;;Log interface;;;;;
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0540&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0199&MI_03
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0511&MI_03
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0528&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0532&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0201&MI_02
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_FF9D&MI_02
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_FF9C&MI_02
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0533&MI_03
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0534&MI_01
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0535&MI_03
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0536&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0194&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0543&MI_05
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0555&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0573&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0579&MI_04
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0581&MI_02
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_0582&MI_02
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_1479&MI_03
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_05C6&PID_9215&MI_00
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_2CB7&PID_0001&MI_0
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_12FF&MI_03
+%DeviceDesc_LOG% = DevInstall_Log, USB\VID_19D2&PID_13FF&MI_03
+
+;;;;Update interface;;;;;
+%DeviceDesc_UPDT% = DevInstall_Updt, USB\VID_19D2&PID_0199&MI_05
+;%DeviceDesc_UPDT% = DevInstall_Updt, USB\VID_19D2&PID_0536&MI_07
+%DeviceDesc_UPDT% = DevInstall_Updt, USB\VID_19D2&PID_0532&MI_07
+%DeviceDesc_UPDT% = DevInstall_Updt, USB\VID_19D2&PID_0579&MI_05
+
+;;;;Gps interface;;;;;
+%DeviceDesc_GPS% = DevInstall_Gps, USB\VID_19D2&PID_0543&MI_04
+
+
+;;;;Data interface;;;;;
+%ZXICDATADEV% = DevInstall_Data, USB\VID_19D2&PID_0573&MI_06
+
+;;;;AMT interface;;;;;
+%DeviceDesc_AMT% = DevInstall_AMT, USB\VID_2CB7&PID_0001&MI_0
+
+
+; ###### Installation Section ######
+;;DL Installation;;
+[ZXICportIns_DL.NT]
+CopyFiles=ZXICportIns_DL.NT.Copy
+AddReg = AllDL, AddReg.NT
+
+[ZXICportIns_DL.NT.Copy]
+Boot_driver_dev.sys
+
+[ZXICportIns_DL.NT.Services]
+AddService = Boot_driver_dev, 0x00000002, ZXICport_Service_InstDL
+
+[ZXICport_Service_InstDL]
+;DisplayName   = %ZXICcomSerialPortNameBOOT%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+;AddReg        = PortDriver.Service.Reg
+ServiceBinary = %12%\Boot_driver_dev.sys
+
+[AllDL]
+HKR,,NTMPDriver,,Boot_driver_dev.sys
+HKR, ,QCDriverDebugMask, 0x00010001, 0xffffffff
+
+;;Trap Installation;;
+[ZXICportIns_Trap.NT]
+CopyFiles=ZXICportIns_Trap.NT.Copy
+AddReg = AllTrap, AddReg.NT
+
+[ZXICportIns_Trap.NT.Copy]
+Trap_driver_dev.sys
+
+[ZXICportIns_Trap.NT.Services]
+AddService = Trap_driver_dev, 0x00000002, ZXICport_Service_InstTrap
+
+[ZXICport_Service_InstTrap]
+;DisplayName   = %ZXICcomSerialPortNameBOOT%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+;AddReg        = PortDriver.Service.Reg
+ServiceBinary = %12%\Trap_driver_dev.sys
+
+[AllTrap]
+HKR,,NTMPDriver,,Trap_driver_dev.sys
+HKR, ,QCDriverDebugMask, 0x00010001, 0xffffffff
+
+;;AT Installation;;
+[DevInstall_AT.NT]
+CopyFiles=DevInstall_AT.NT.Copy
+AddReg = AllNMEA, AddReg.NT
+
+[DevInstall_AT.NT.Copy]
+Nmea_driver_dev.sys
+
+[DevInstall_AT.NT.Services]
+AddService = Nmea_driver_dev, 0x00000002, DevInstall_AT.AddService
+
+[DevInstall_AT.AddService]
+;DisplayName   = %DevInstallNMEA_DispName%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+;AddReg        = PortDriver.Service.Reg
+ServiceBinary = %12%\Nmea_driver_dev.sys
+
+[AllNMEA]
+HKR,,NTMPDriver,,Nmea_driver_dev.sys
+HKR, ,QCDriverDebugMask, 0x00010001, 0xffffffff
+
+
+;;Log Installation;;
+[DevInstall_Log.NT]
+CopyFiles=DevInstall_Log.NT.Copy
+AddReg = AllLog, AddReg.NT
+
+[DevInstall_Log.NT.Copy]
+Diag_driver_dev.sys
+
+[DevInstall_Log.NT.Services]
+AddService = Diag_driver_dev, 0x00000002, DevInstall_Log.AddService
+
+[DevInstall_Log.AddService]
+;DisplayName   = %ZXICcomSerialPortName6k%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+;AddReg        = PortDriver.Service.Reg
+ServiceBinary = %12%\Diag_driver_dev.sys
+
+[AllLog]
+HKR,,NTMPDriver,,Diag_driver_dev.sys
+HKR, ,QCDriverDebugMask, 0x00010001, 0xffffffff
+
+
+;;Update Installation;;
+[DevInstall_Updt.NT]
+CopyFiles=DevInstall_Updt.NT.Copy
+AddReg = AllUpdt, AddReg.NT
+
+[DevInstall_Updt.NT.Copy]
+Updt_driver_dev.sys
+
+[DevInstall_Updt.NT.Services]
+AddService = Updt_driver_dev, 0x00000002, DevInstall_Updt.AddService
+
+[DevInstall_Updt.AddService]
+;DisplayName   = %ZXICcomSerialPortName6k%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+AddReg        = PortDriver.Service.Reg
+ServiceBinary = %12%\Updt_driver_dev.sys
+
+[AllUpdt]
+HKR,,NTMPDriver,,Updt_driver_dev.sys
+HKR, ,QCDriverDebugMask, 0x00010001, 0xffffffff
+
+
+;;Gps Installation;;
+[DevInstall_Gps.NT]
+CopyFiles=DevInstall_Gps.NT.Copy
+AddReg = AllGPS, AddReg.NT
+
+[DevInstall_Gps.NT.Copy]
+Gps_driver_dev.sys
+
+[DevInstall_Gps.NT.Services]
+AddService = Gps_driver_dev, 0x00000002, DevInstall_Gps.AddService
+
+[DevInstall_Gps.AddService]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+;AddReg        = PortDriver.Service.Reg
+ServiceBinary = %12%\Gps_driver_dev.sys
+
+[AllGPS]
+HKR,,NTMPDriver,,Gps_driver_dev.sys
+HKR, ,QCDriverDebugMask, 0x00010001, 0xffffffff
+
+
+;;Data Installation;;
+[DevInstall_Data.NT]
+CopyFiles=DevInstall_Data.NT.Copy
+AddReg = AllDATAT, AddReg.NT
+
+[DevInstall_Data.NT.Copy]
+Data_driver_dev.sys
+
+[DevInstall_Data.NT.Services]
+AddService = Data_driver_dev, 0x00000002, DevInstall_Data.AddService
+
+[DevInstall_Data.AddService]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+;AddReg        = PortDriver.Service.Reg
+ServiceBinary = %12%\Data_driver_dev.sys
+
+[AllDATAT]
+HKR,,NTMPDriver,,Data_driver_dev.sys
+HKR, ,QCDriverDebugMask, 0x00010001, 0xffffffff
+
+;;AMT Installation;;
+[DevInstall_AMT.NT]
+CopyFiles=DevInstall_AMT.NT.Copy
+AddReg = AllAMT, AddReg.NT
+
+[DevInstall_AMT.NT.Copy]
+AMT_driver_dev.sys
+
+[DevInstall_AMT.NT.Services]
+AddService = AMT_driver_dev, 0x00000002, DevInstall_AMT.AddService
+
+[DevInstall_AMT.AddService]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+;AddReg        = PortDriver.Service.Reg
+ServiceBinary = %12%\AMT_driver_dev.sys
+
+[AllAMT]
+HKR,,NTMPDriver,,AMT_driver_dev.sys
+HKR, ,QCDriverDebugMask, 0x00010001, 0xffffffff
+
+
+
+[PortDriver.Service.Reg]
+HKR,,QCDriverSelectiveSuspendIdleTime,%FLG_ADDREG_TYPE_DWORD%, 0x00000000
+HKR,,QCDriverPowerManagementEnabled,%FLG_ADDREG_TYPE_DWORD%, 0x00000000
+
+[AddReg.NT]
+HKR,,PortSubClass,1,01
+HKR,,EnumPropPages32,,"MsPorts.dll,SerialPortPropPageProvider"
+
+[Strings]
+ZXIC                             = "ZXIC"
+ZXICSRCDISK                      = "ZXIC Multimedia USB COM Driver Disk"
+ZXICBootLoader19D20256_00      = "DL1 Interface"
+ZXICBootLoader19D20256_01      = "DL2 Interface"
+ZXICTrap19D20197_00              = "Trap1 Interface"
+ZXICTrap19D20197_01              = "Trap2 Interface"
+DeviceDesc_NMEA                 = "AT Interface"
+DeviceDesc_NMEA_2                 = "AT2 Interface"
+DeviceDesc_LOG                      = "LOG Interface"
+DeviceDesc_UPDT                    = "Update Interface"
+DeviceDesc_GPS                      = "GPS Interface"
+ZXICDATADEV                      = "DATA Interface"
+DeviceDesc_AMT                      = "AMT Interface"
+FLG_ADDREG_TYPE_DWORD           = 0x00010001

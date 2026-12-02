@@ -218,6 +218,21 @@ def cmd_lockout(args) -> int:
     return 0
 
 
+def cmd_drivers(args) -> int:
+    """Bundled USB drivers: show the map/status, or install them (elevated).
+
+    The correct packages for both boxes were derived from the units' own USB
+    composition (see drivers/README.md); this only locates and installs them.
+    """
+    from . import drivers as drv
+    if args.drivers_cmd == "install":
+        names = args.names or None
+        print(json.dumps(drv.install(names), indent=2))
+    else:
+        print(json.dumps(drv.status(), indent=2))
+    return 0
+
+
 def cmd_config(args) -> int:
     """Offline config.bin tools (decode / encode / point-acs). No device I/O.
 
@@ -325,6 +340,13 @@ def build_parser() -> argparse.ArgumentParser:
     opl = osub.add_parser("pull", help="pull a file off the device via bundled-busybox httpd")
     opl.add_argument("remote"); opl.add_argument("local")
     ob.set_defaults(func=cmd_onbox)
+
+    dv = sub.add_parser("drivers", help="bundled USB drivers: status or install")
+    dvsub = dv.add_subparsers(dest="drivers_cmd", required=True)
+    dvsub.add_parser("status", help="show the interface map and what is bundled/installed")
+    dvi = dvsub.add_parser("install", help="install bundled driver packages (run elevated)")
+    dvi.add_argument("names", nargs="*", help="package names (default: all); e.g. zte-serial adb-winusb")
+    dv.set_defaults(func=cmd_drivers)
 
     di = sub.add_parser("discover", help="find the unit at any IP, then profile it")
     di.add_argument("--target", default=None, help="pin an IP instead of auto-finding")

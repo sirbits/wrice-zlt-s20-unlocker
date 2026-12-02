@@ -398,6 +398,27 @@ def offline() -> None:
     assert not plan_badid["ready"] and plan_badid["gates"]["identity_ok"] is False
     print("reflash: PASS (targets, protect, identity, tools, confirm token)")
 
+    # -- bundled USB drivers (drivers.py): curation + recommendation -------
+    from zlts20 import drivers as drv
+    # Both boxes present PID_0582 (rndis,diag,adb,acm): serial + adb packages.
+    assert drv.recommended("rndis,diag,adb,acm") == ["zte-serial", "adb-winusb"], \
+        drv.recommended("rndis,diag,adb,acm")
+    # Download mode (PID_0256) needs only the serial/boot ports, no adb.
+    assert drv.recommended("", "0256") == ["zte-serial"], drv.recommended("", "0256")
+    # The two curated packages are the only ones, and both infs are bundled.
+    names = {p["name"] for p in drv.PACKAGES}
+    assert names == {"zte-serial", "adb-winusb"}, names
+    av = {p["name"]: p for p in drv.available()}
+    assert av["zte-serial"]["present"] and av["adb-winusb"]["present"], av
+    assert av["zte-serial"]["inf_path"].endswith("zxicser.inf")
+    # The interface map covers the verified MIs (ADB on MI_03, AT on MI_04).
+    mis = {m["mi"]: m for m in drv.INTERFACE_MAP}
+    assert mis["MI_03"]["iface"] == "ADB" and mis["MI_04"]["iface"] == "AT", mis
+    # pnputil enum parse is pure and case-insensitive on the inf name.
+    enum = "Published Name: oem12.inf\nOriginal Name: zxicser.inf\nProvider: ZXIC\n"
+    assert "zxicser.inf" in drv.parse_installed(enum), drv.parse_installed(enum)
+    print("drivers: PASS (recommend per box, bundled infs, map, enum parse)")
+
 
 
 
