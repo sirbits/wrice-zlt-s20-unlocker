@@ -19,6 +19,8 @@ import os
 import re
 import subprocess
 import sys
+import json
+import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -165,6 +167,80 @@ def parse_installed(pnputil_enum_out: str) -> List[str]:
     for m in re.finditer(r"(?im)Original Name:\s*(\S+\.inf)", pnputil_enum_out or ""):
         names.append(m.group(1).lower())
     return names
+
+
+def usb_present(vid: str = "19D2") -> List[Dict]:
+    """The interfaces of a present ZTE composite, as Windows sees them now.
+
+    Read-only PnP query so the console's driver view follows the unit that is
+    actually plugged in - including its mode (PID) - instead of assuming one.
+    Empty off Windows or when nothing with that vendor id is present.
+    """
+    if os.name != "nt":
+        return []
+    ps = ("Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+          "Where-Object { $_.InstanceId -like 'USB\\VID_%s*' } | "
+          "Select-Object Class,FriendlyName,Status,InstanceId | "
+          "ConvertTo-Json -Compress" % vid)
+    try:
+        p = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                           capture_output=True, text=True, timeout=25)
+        raw = (p.stdout or "").strip()
+        if not raw:
+            return []
+        data = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return []
+    if isinstance(data, dict):
+        data = [data]
+    out = []
+    for d in data or []:
+        iid = d.get("InstanceId") or ""
+        pid = re.search(r"PID_([0-9A-Fa-f]{4})", iid)
+        mi = re.search(r"MI_([0-9A-Fa-f]{2})", iid)
+        out.append({"instance": iid,
+                    "pid": pid.group(1).upper() if pid else "",
+                    "mi": ("MI_" + mi.group(1).upper()) if mi else "",
+                    "class": d.get("Class") or "",
+                    "name": d.get("FriendlyName") or "",
+                    "status": d.get("Status") or ""})
+    return out
+
+
+def install_elevated(names: Optional[List[str]] = None) -> Dict:
+    """Install through one Windows consent prompt (the app is rarely admin).
+
+    The exact pnputil lines go to a temp .cmd that Start-Process runs with
+    -Verb RunAs -Wait, so the user sees the standard UAC prompt and the console
+    gets the real exit status. Returns the same shape as install().
+    """
+    if os.name != "nt":
+        return {"ok": False, "error": "driver install is Windows-only"}
+    picks = names or [p["name"] for p in PACKAGES if p.get("default")]
+    plan = [(n, package_inf(n)) for n in picks]
+    missing = [n for n, inf in plan if not inf]
+    if missing:
+        return {"ok": False, "error": "packages not bundled: %s" % ", ".join(missing)}
+    lines = ["pnputil /add-driver \"%s\" /install" % inf for _, inf in plan]
+    lines.append("pnputil /scan-devices")
+    fd, path = tempfile.mkstemp(prefix="wrice-drivers-", suffix=".cmd")
+    try:
+        with os.fdopen(fd, "w", newline="\r\n") as f:
+            f.write("@echo off\r\n" + "\r\n".join(lines) + "\r\n")
+        cmd = ("Start-Process -FilePath $env:ComSpec -ArgumentList '/c', \"%s\" "
+               "-Verb RunAs -Wait -WindowStyle Hidden" % path)
+        p = subprocess.run(["powershell", "-NoProfile", "-Command", cmd],
+                           capture_output=True, text=True, timeout=600)
+        out = ((p.stdout or "") + (p.stderr or "")).strip()
+        return {"ok": p.returncode == 0, "elevated": True, "rc": p.returncode,
+                "commands": lines, "out": out[-600:]}
+    except Exception as e:  # noqa: BLE001 - an unattended UAC prompt fails here
+        return {"ok": False, "elevated": True, "error": str(e), "commands": lines}
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 def status() -> Dict:

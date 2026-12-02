@@ -229,10 +229,12 @@ def _page(title: str, body: str, dev: str = "") -> bytes:
             '<div id="devcur" class="devcur" title="Chosen in the desktop app"></div></div>'
             '<nav><a href="/device"%s>Device</a><a href="/unlock"%s>Unlock</a>'
             '<a href="/shell"%s>Shell</a><a href="/fs"%s>Files</a>'
-            '<a href="/firmware"%s>Firmware</a><a href="/tr069"%s>TR-069</a></nav>'
+            '<a href="/firmware"%s>Firmware</a><a href="/tr069"%s>TR-069</a>'
+            '<a href="/drivers"%s>Drivers</a></nav>'
             '<div class="side-foot">local console</div></aside>'
             % (on("device controls" in tl), on("unlock" in tl), on("shell" in tl),
-               on("files" in tl), on("firmware" in tl), on("069" in title or "ACS" in title)))
+               on("files" in tl), on("firmware" in tl), on("069" in title or "ACS" in title),
+               on("driver" in tl)))
     html = ('<!doctype html><html><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>%s</title>%s<script>window.__DEV__=%s;</script></head>'
@@ -489,7 +491,7 @@ show();
 })();
 </script>"""
 
-_LANDING = r"""<div class="wrap"><h1>Console</h1><div class="grid"><a class="card" href="/device" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device controls</h3><div style="font-weight:600;color:var(--ink)">APN, network mode, operator, band, antenna</div></a><a class="card" href="/shell" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device shell</h3><div style="font-weight:600;color:var(--ink)">Root terminal (telnet / SSH)</div></a><a class="card" href="/firmware" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Firmware</h3><div style="font-weight:600;color:var(--ink)">Partitions, dump to Desktop</div></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">TR-069 / ACS</h3><div style="font-weight:600;color:var(--ink)">CWMP ACS, point device</div></a></div></div>"""
+_LANDING = r"""<div class="wrap"><h1>Console</h1><div class="grid"><a class="card" href="/device" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device controls</h3><div style="font-weight:600;color:var(--ink)">APN, network mode, operator, band, antenna</div></a><a class="card" href="/shell" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Device shell</h3><div style="font-weight:600;color:var(--ink)">Root terminal (telnet / SSH)</div></a><a class="card" href="/firmware" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Firmware</h3><div style="font-weight:600;color:var(--ink)">Partitions, dump to Desktop</div></a><a class="card" href="/tr069" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">TR-069 / ACS</h3><div style="font-weight:600;color:var(--ink)">CWMP ACS, point device</div></a><a class="card" href="/drivers" style="text-decoration:none;color:inherit;display:block"><h3 style="margin:0 0 6px">Drivers</h3><div style="font-weight:600;color:var(--ink)">USB ports for this unit</div></a></div></div>"""
 
 _DEVICE = r"""<div class="wrap">
 <div class="row" style="justify-content:space-between;margin:22px 0 16px">
@@ -1297,6 +1299,76 @@ opChange();refresh();loadFiles();loadDevCfg();loadRecv();connectWS();
 setInterval(function(){if(!WSOK)refresh();},4000);  // poll only if WS is down
 </script>"""
 
+_DRIVERS = r"""<div class="wrap">
+<div class="row" style="justify-content:space-between;margin:22px 0 12px">
+<h1 style="margin:0">Drivers</h1>
+<div class="row"><span id="drvst" class="hint"></span>
+<button class="pri" onclick="drvLoad()">Refresh</button></div></div>
+<div class="sub">USB drivers for the selected unit, chosen from the interfaces it actually enumerates on Windows. Installing asks for administrator once; nothing is downloaded.</div>
+
+<div class="card"><div class="cardhead"><h3>This unit</h3><span class="pill" id="drvlink">...</span></div>
+<div id="drvdev" class="hint">Reading...</div>
+<div id="drvusb" class="hint" style="margin-top:8px"></div></div>
+
+<div class="card"><div class="cardhead"><h3>Packages</h3>
+<div class="row"><button class="pri" id="drvall" onclick="drvInstall(DRV&&DRV.recommended)" disabled>Install recommended</button></div></div>
+<div class="scroll"><table id="drvpkg"></table></div></div>
+
+<div class="card"><h3>Interface map</h3>
+<div class="scroll"><table id="drvmap"></table></div>
+<div class="hint" style="margin-top:8px">RNDIS (MI_00) is served by the Windows inbox driver. WinUSB and the ZXIC kernel package bind the same interfaces as usbser, so they are alternatives and are never installed by default.</div></div>
+
+<div class="card"><h3>Log</h3><div id="drvlog" class="hint" data-keep>Nothing installed yet.</div></div>
+</div>
+<script>
+var DRV=null;
+function esc(s){return (s==null?'':(''+s)).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
+function drvServes(d,name){var out=[];(d.map||[]).forEach(function(m){if(m.pkg===name&&m.mi)out.push(m.mi+' '+m.iface);});return out.join(', ')||'-';}
+async function drvLoad(){
+  var st=document.getElementById('drvst');st.innerHTML='<span class=mut>reading Windows...</span>';
+  try{DRV=await (await fetch('/api/drivers')).json();}catch(e){st.innerHTML='<span class=bad>'+esc(e)+'</span>';return;}
+  if(!DRV.ok){st.innerHTML='<span class=bad>'+esc(DRV.error||'failed')+'</span>';return;}
+  var d=DRV;
+  document.getElementById('drvlink').textContent=d.device.link?('link: '+d.device.link):'link: unknown';
+  document.getElementById('drvdev').innerHTML='<b>'+esc(d.device.host||'?')+'</b>'+
+    (d.device.source?(' &middot; via '+esc(d.device.source)):'')+
+    ' &middot; administrator: '+(d.admin?'<span class=ok>yes</span>':'<span class=warn>no, install will ask</span>');
+  var u='';if(!d.usb.length){u='No ZTE USB composite is present on this PC right now'+(d.device.link==='usb'?'':'. Plug the unit in over USB to see its ports.')+' The packages below still cover it.';}
+  else{var rows=d.usb.map(function(x){return '<tr><td><code>'+esc(x.mi||x.pid||'?')+'</code></td><td>'+esc(x.name||'-')+'</td><td>'+esc(x.status||'')+'</td></tr>';}).join('');
+    u='<table><tr><th>Interface</th><th>Windows name</th><th>Status</th></tr>'+rows+'</table>'+
+      '<div style="margin-top:6px">USB mode: <b>PID_'+(d.pids.length?esc(d.pids.join(' / ')):'?')+'</b></div>';}
+  document.getElementById('drvusb').innerHTML=u;
+  var t='<tr><th>Package</th><th>Interfaces</th><th>State</th><th></th></tr>';
+  (d.packages||[]).forEach(function(p){
+    var state=p.installed?'<span class=ok>installed</span>':(p.present?'<span class=warn>not installed</span>':'<span class=bad>not bundled</span>');
+    var act=p.present?'<button onclick="drvInstall([\''+esc(p.name)+'\'])">Install</button>':'';
+    var isrec=(d.recommended||[]).indexOf(p.name)>=0?' <span class=pill>for this unit</span>':'';
+    t+='<tr><td><b>'+esc(p.name)+'</b>'+isrec+'<div class=hint>'+esc(p.desc||'')+'</div></td><td>'+esc(drvServes(d,p.name))+'</td><td>'+state+'</td><td>'+act+'</td></tr>';});
+  document.getElementById('drvpkg').innerHTML=t;
+  var m='<tr><th>MI</th><th>Interface</th><th>Bound by</th><th>Package</th></tr>';
+  (d.map||[]).forEach(function(x){m+='<tr><td><code>'+esc(x.mi)+'</code></td><td>'+esc(x.iface)+'</td><td>'+esc(x.driver)+'</td><td>'+esc(x.pkg||'-')+'</td></tr>';});
+  document.getElementById('drvmap').innerHTML=m;
+  var b=document.getElementById('drvall');b.disabled=!(d.recommended||[]).length;
+  b.textContent='Install '+((d.recommended||[]).join(' + ')||'recommended');
+  st.innerHTML='';}
+async function drvInstall(names){
+  var label=names?names.join(', '):(DRV&&DRV.recommended?DRV.recommended.join(' + '):'recommended');
+  if(!confirm('Install '+label+'? Windows will ask for administrator.'))return;
+  var st=document.getElementById('drvst');st.innerHTML='<span class=mut>installing, approve the Windows prompt...</span>';
+  var d=await post('/api/drivers/install',{names:names||[]});
+  var h='<div><b>'+new Date().toLocaleString()+'</b> '+esc(label)+': '+(d.ok?'<span class=ok>ok</span>':'<span class=bad>failed</span>')+'</div>';
+  if(d.error)h+='<div class=bad>'+esc(d.error)+'</div>';
+  if(d.commands&&d.commands.length)h+='<pre>'+esc(d.commands.join('\n'))+'</pre>';
+  if(d.results&&d.results.length)h+='<pre>'+esc(d.results.map(function(r){return (r.ok?'ok   ':'FAIL ')+r.name+' '+(r.out||'');}).join('\n'))+'</pre>';
+  if(d.out)h+='<pre>'+esc(d.out)+'</pre>';
+  var log=document.getElementById('drvlog');log.innerHTML=h+log.innerHTML;
+  st.innerHTML=d.ok?'<span class=ok>done</span>':'<span class=bad>failed</span>';
+  drvLoad();}
+drvLoad();
+</script>"""
+
+
 def _lan_ip_for(host: str) -> str:
     """This PC's address on the device's subnet (what the CPE can reach).
 
@@ -1374,6 +1446,9 @@ class _Handler(BaseHTTPRequestHandler):
         elif p == "/tr069":
             self._send(200, _page("TR-069 ACS", _TR069,
                                   self.state.device_host))
+        elif p == "/drivers":
+            self._send(200, _page("Drivers", _DRIVERS,
+                                  self.state.device_host))
         elif p == "/ws/tr069":
             self._ws_tr069()
         elif p == "/ws/shell":
@@ -1382,6 +1457,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._serve_vendor(p[len("/vendor/"):])
         elif p == "/api/host":
             self._json({"host": self.state.device_host})
+        elif p == "/api/drivers":
+            self._json(self._drivers_status())
         elif p == "/api/shell/methods":
             self._json(self._shell_methods())
         elif p == "/api/device/host":
@@ -1874,6 +1951,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._dev_write("loginlock", b))
         elif p == "/api/dev/devmode":
             self._json(self._dev_write("devmode", b))
+        elif p == "/api/drivers/install":
+            self._json(self._drivers_install(b))
         elif p == "/api/device/host":
             self._json(self._device_host_set(b))
         elif p == "/api/device/discover":
@@ -2453,6 +2532,36 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001
             return None
         return None
+
+    # -- drivers: bundled USB packages for the selected unit --
+    def _drivers_status(self):
+        """Packages + the unit's real USB interfaces, so the view follows it."""
+        from zlts20 import drivers as drv
+        try:
+            st = drv.status()
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+        usb = drv.usb_present()
+        pids = sorted({u["pid"] for u in usb if u.get("pid")})
+        pid = pids[0] if len(pids) == 1 else ""
+        return {"ok": True,
+                "device": {"host": self.state.device_host,
+                           "source": self.state.device_source or "",
+                           "link": self._link_type(self.state.device_host) or ""},
+                "admin": bool(st.get("admin")),
+                "packages": st.get("packages") or [],
+                "map": st.get("interface_map") or [],
+                "usb": usb, "pids": pids,
+                "recommended": drv.recommended("", pid)}
+
+    def _drivers_install(self, b):
+        """Install packages directly when elevated, else through one UAC prompt."""
+        from zlts20 import drivers as drv
+        names = [n for n in (b.get("names") or []) if isinstance(n, str)] or None
+        res = drv.install(names)
+        if not res.get("ok") and res.get("need_admin"):
+            res = drv.install_elevated(names)
+        return res
 
     def _shell_open(self, b):
         st = self.state
