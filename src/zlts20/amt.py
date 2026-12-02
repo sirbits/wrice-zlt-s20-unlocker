@@ -34,14 +34,33 @@ class AmtGuardError(RuntimeError):
 
 
 def switch_mode(client: ZltClient, mode: str, *, i_understand_risk: bool = False):
-    """Placeholder for an AMT mode switch. Intentionally refuses.
+    """Switch the engineering device mode on builds that expose it.
 
-    No web-API command to switch AMT on the ZLT S20 (S20_1.13.6) has been
-    verified. Shipping an unverified write risks the link, so this always
-    raises until a real, tested command is wired in behind the override.
+    Verified live on the box2 DEMO build (new_RR_B): goform SET_DEVICE_MODE
+    (goahead zte_mgmt_set_devicemode, field debug_enable) accepts
+    user|debug|factory and answers "set_devicemode successfully!". 'user' is the
+    normal runtime mode and is the clean way BACK from amt WHILE THE UNIT IS STILL
+    REACHABLE - it restores the standard usb gadget (rndis,diag,adb,acm).
+
+    'amt' is refused: it drops the usb composition to acm,diag only
+    (PID_AMT=0201), killing rndis/web, after which this web path can no longer
+    reach the unit (recovery then needs the diag port / AmtTool / EDL). Older
+    retail builds (S20_1.13.6) do not implement the goform and will raise.
     """
-    raise AmtGuardError(
-        "AMT mode switching is disabled: no verified command for this device. "
-        "AMT is a hardware/diagnostic mode (AmtTool-class, not AT); switching "
-        "it is owner-only and must be verified first. See docs/AMT.md."
-    )
+    mode = (mode or "").strip().lower()
+    if mode == "amt":
+        raise AmtGuardError(
+            "refusing to enter amt: it drops rndis/web (PID_AMT=0201) and bricks "
+            "web access. Exit-only; see docs/AMT.md.")
+    if mode not in ("user", "debug", "factory"):
+        raise AmtGuardError("unknown device mode %r (use user|debug|factory)" % mode)
+    if mode != "user" and not i_understand_risk:
+        raise AmtGuardError(
+            "pass i_understand_risk=True to enter %s mode; 'user' (normal) is "
+            "unguarded as it is the recovery direction." % mode)
+    try:
+        return client.post("SET_DEVICE_MODE", debug_enable=mode)
+    except Exception as e:  # noqa: BLE001
+        raise AmtGuardError(
+            "SET_DEVICE_MODE not accepted by this build (%s); it is a box2-class "
+            "DEMO goform. Retail units switch amt only over diag/AmtTool." % e)

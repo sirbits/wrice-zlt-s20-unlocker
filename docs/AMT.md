@@ -47,10 +47,33 @@ project does **not** run, bundle, or ship that binary. Our USB path
 (`zlts20.usb`) instead uses standard ZTE knowledge: enumerate serial ports,
 match ZTE USB VID `19D2`, and read identity with harmless AT commands.
 
+## Verified live on box2 (DEMO new_RR_B, 2026-12-02)
+
+The DEMO/Transsion build DOES expose a web mode switch the retail S20_1.13.6 did
+not: goform **`SET_DEVICE_MODE`** (goahead `zte_mgmt_set_devicemode`, field
+`debug_enable` in `user|debug|factory|amt`), authenticated, answers
+`"set_devicemode successfully!"`. Confirmed against the live unit.
+
+- **Exit amt while still reachable:** `SET_DEVICE_MODE debug_enable=user`. This is
+  wired into `amt.switch_mode(client, "user")` and the GUI Device page
+  ("Recovery -> Exit AMT"). It restores the normal usb gadget.
+- **What amt actually is (nv, read live):** `usb_devices_amt=acm,diag`,
+  `PID_AMT=0201`, `usb_acm_num_amt=2`, `lte_amt_bands=68,0,8,0,160,1,0,0,0`. So in
+  amt the gadget is **acm,diag only** - rndis AND adb drop, the web dies, and the
+  unit looks bricked. That is why the web exit must be run BEFORE a reboot into
+  amt; once fully in amt there is no rndis/web to carry the goform.
+- **debug/factory do NOT start a shell daemon** (tested: no adbd, usb functions
+  unchanged). They are not a shell path.
+- **Fully-bricked amt recovery** still needs the diag port. `AmtTool.exe`
+  ("Switch to Normal") does it but is Enigma-packed: `strings` yields nothing, so
+  its wire protocol cannot be lifted statically. An open replacement would be a
+  QCDM/diag NV write restoring the usb-composition nv over the acm/diag port, but
+  the exact nv item is not yet identified (would need a USB capture of AmtTool or
+  deeper modem-nv recon). Not implemented.
+
 ## Status / to verify
 
-- Confirm whether `S20_1.13.6` exposes `work_mode` / modem composition over the
-  web API after login (pre-login it does not).
-- If the S20 only switches AMT over USB/diagnostic (AmtTool-class), document
-  that path separately; it is out of scope for the web toolkit and must stay
-  owner-driven and guarded.
+- Retail `S20_1.13.6`: `SET_DEVICE_MODE` is absent (no backend handler), so the
+  web exit raises there; such units switch amt only over diag/AmtTool.
+- Identify the diag NV item for usb composition to enable an injection-free,
+  web-independent amt exit on a fully bricked unit.
