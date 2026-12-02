@@ -1,0 +1,71 @@
+; ZLT S20 - WinUSB binding for the AT, diag/LOG and modem-data interfaces.
+;
+; Binds box2's non-network interfaces (MI_02 diag, MI_04 AT, MI_05 modem data)
+; to Microsoft's inbox WinUSB (winusb.sys) instead of the old ZXIC kernel serial
+; driver. WinUSB is Microsoft-signed and HVCI/Memory-Integrity compatible, so it
+; loads with no yellow triangle, no reboot and no end-user configuration. The app
+; then talks AT/diag over libusb. RNDIS (MI_00) stays on the Windows inbox
+; driver; ADB (MI_03) uses the Android WinUSB package. Both boxes present the
+; same PID_0582 composite, so one package serves both.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = USBDevice
+ClassGuid   = {88BAE032-5A81-49F0-BC3D-A4FF138216D6}
+Provider    = %MFG%
+CatalogFile = zte_winusb.cat
+DriverVer   = 12/02/2026,1.0.0.2
+PnpLockdown = 1
+
+[Manufacturer]
+%MFG% = Models, NTamd64
+
+[Models.NTamd64]
+%DESC_AT%    = AT_Install,   USB\VID_19D2&PID_0582&MI_04
+%DESC_DIAG%  = DIAG_Install, USB\VID_19D2&PID_0582&MI_02
+%DESC_MODEM% = MDM_Install,  USB\VID_19D2&PID_0582&MI_05
+
+; -- AT interface (MI_04) --
+[AT_Install.NT]
+Include = winusb.inf
+Needs   = WINUSB.NT
+[AT_Install.NT.Services]
+Include = winusb.inf
+Needs   = WINUSB.NT.Services
+[AT_Install.NT.HW]
+AddReg = AT_AddReg
+[AT_AddReg]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{EBD41EB1-8CBE-4CF7-BE02-CD46A9F49BE4}"
+HKR,,FriendlyName,,%DESC_AT%
+
+; -- diag / LOG interface (MI_02) --
+[DIAG_Install.NT]
+Include = winusb.inf
+Needs   = WINUSB.NT
+[DIAG_Install.NT.Services]
+Include = winusb.inf
+Needs   = WINUSB.NT.Services
+[DIAG_Install.NT.HW]
+AddReg = DIAG_AddReg
+[DIAG_AddReg]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{EBD41EB1-8CBE-4CF7-BE02-CD46A9F49BE4}"
+HKR,,FriendlyName,,%DESC_DIAG%
+
+; -- modem data interface (MI_05) --
+[MDM_Install.NT]
+Include = winusb.inf
+Needs   = WINUSB.NT
+[MDM_Install.NT.Services]
+Include = winusb.inf
+Needs   = WINUSB.NT.Services
+[MDM_Install.NT.HW]
+AddReg = MDM_AddReg
+[MDM_AddReg]
+HKR,,DeviceInterfaceGUIDs,0x00010000,"{EBD41EB1-8CBE-4CF7-BE02-CD46A9F49BE4}"
+HKR,,FriendlyName,,%DESC_MODEM%
+
+[Strings]
+MFG         = "ZXIC"
+DESC_AT     = "AT Interface"
+DESC_DIAG   = "LOG Interface"
+DESC_MODEM  = "Modem Interface"

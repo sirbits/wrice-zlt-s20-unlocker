@@ -23,25 +23,37 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 # Verified interface map for the normal-mode composite (PID_0582), both boxes.
-# MI -> (interface, which bundled package serves it).
+# MI -> (interface, which bundled package serves it). The AT/diag/modem
+# interfaces use Microsoft's inbox usbser.sys, which Memory Integrity allows and
+# which gives real COM ports under the device's own default names; the old ZXIC
+# kernel COM drivers are blocked by Memory Integrity on Windows 11, and the
+# WinUSB variant gives no COM ports - both are alternatives only.
 INTERFACE_MAP = [
     {"mi": "MI_00", "iface": "RNDIS (network)", "driver": "Windows inbox", "pkg": ""},
-    {"mi": "MI_02", "iface": "LOG (diag)", "driver": "Diag_driver_dev", "pkg": "zte-serial"},
-    {"mi": "MI_03", "iface": "ADB", "driver": "Google WinUSB", "pkg": "adb-winusb"},
-    {"mi": "MI_04", "iface": "AT", "driver": "Nmea_driver_dev", "pkg": "zte-serial"},
-    {"mi": "MI_05", "iface": "modem (acm data)", "driver": "acm", "pkg": ""},
+    {"mi": "MI_02", "iface": "diag/LOG", "driver": "usbser (COM)", "pkg": "zte-usbser"},
+    {"mi": "MI_03", "iface": "ADB", "driver": "WinUSB (Android)", "pkg": "adb-winusb"},
+    {"mi": "MI_04", "iface": "AT", "driver": "usbser (COM)", "pkg": "zte-usbser"},
+    {"mi": "MI_05", "iface": "modem (acm data)", "driver": "usbser (COM)", "pkg": "zte-usbser"},
 ]
 
-# Bundled packages (folder -> inf + what it is for). zte-serial is DrvOne, the
-# only provided inf that lists PID_0582 (and 0201 AMT / 0197 trap / 0256 dl /
-# 0534 factory / 0583 user); adb-winusb is the Android ADB WinUSB package.
+# Bundled packages. The shipping set is zte-usbser (inbox usbser.sys -> real COM
+# ports, Memory Integrity safe, verified live on box2's PID_0582 composite) plus
+# adb-winusb for MI_03. zte-winusb is the COM-less WinUSB alternative and
+# zte-serial is the ZXIC kernel driver; both bind the same MIs as zte-usbser, so
+# neither is installed by default.
 PACKAGES = [
-    {"name": "zte-serial", "inf": "zxicser.inf",
-     "desc": "ZTE/ZXIC serial: AT, diag/LOG, download, AMT ports (COM) - both boxes",
-     "modes": ["normal", "amt", "factory", "trap", "download"]},
+    {"name": "zte-usbser", "inf": "zte_usbser.inf",
+     "desc": "AT, diag/LOG and modem as standard COM ports on inbox usbser.sys (HVCI-safe) - primary",
+     "modes": ["normal"], "default": True},
     {"name": "adb-winusb", "inf": "Adb_driver_dev.inf",
      "desc": "Android ADB interface (WinUSB) - for adb over USB",
-     "modes": ["normal", "debug"]},
+     "modes": ["normal", "debug"], "default": True},
+    {"name": "zte-winusb", "inf": "zte_winusb.inf",
+     "desc": "alternative: same interfaces on WinUSB (no COM ports) - conflicts with zte-usbser",
+     "modes": ["normal"], "default": False},
+    {"name": "zte-serial", "inf": "zxicser.inf",
+     "desc": "ZXIC kernel serial for download/AMT/factory modes; blocked by Memory Integrity in normal mode - advanced",
+     "modes": ["amt", "factory", "trap", "download"], "default": False},
 ]
 
 
@@ -78,18 +90,18 @@ def available() -> List[Dict]:
 def recommended(functions: str = "", idproduct: str = "") -> List[str]:
     """Packages to install for a unit, from its USB functions / idProduct.
 
-    Both boxes present PID_0582 (rndis,diag,adb,acm): the serial package covers
-    the AT/diag/LOG/download/AMT COM ports and the ADB package covers the adb
-    interface. RNDIS is inbox, so it is never recommended as a package. A unit in
-    download mode (PID_0256, just DL1/DL2) needs only the serial package.
+    Both boxes present PID_0582 (rndis,diag,adb,acm): zte-usbser gives the
+    AT/diag/LOG/modem COM ports and adb-winusb covers the adb interface. RNDIS is
+    inbox, so it is never recommended as a package. A unit in download mode
+    (PID_0256, just DL1/DL2) needs only the ZXIC serial package for its ports.
     """
     f = (functions or "").lower()
     pid = (idproduct or "").lower()
     if pid.startswith("0x"):
         pid = pid[2:]
-    recs = ["zte-serial"]  # serial/diag/boot ports apply to every mode
     if pid.zfill(4) == "0256":
-        return recs  # download mode: only the boot/DL ports
+        return ["zte-serial"]  # download mode: only the boot/DL ports
+    recs = ["zte-usbser"]
     if "adb" in f or not f:
         recs.append("adb-winusb")
     return recs
@@ -127,7 +139,7 @@ def install(names: Optional[List[str]] = None) -> Dict:
     """
     if os.name != "nt":
         return {"ok": False, "error": "driver install is Windows-only"}
-    picks = names or [p["name"] for p in PACKAGES]
+    picks = names or [p["name"] for p in PACKAGES if p.get("default")]
     plan = [(n, package_inf(n)) for n in picks]
     missing = [n for n, inf in plan if not inf]
     if missing:

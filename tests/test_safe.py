@@ -400,20 +400,25 @@ def offline() -> None:
 
     # -- bundled USB drivers (drivers.py): curation + recommendation -------
     from zlts20 import drivers as drv
-    # Both boxes present PID_0582 (rndis,diag,adb,acm): serial + adb packages.
-    assert drv.recommended("rndis,diag,adb,acm") == ["zte-serial", "adb-winusb"], \
+    # Both boxes present PID_0582 (rndis,diag,adb,acm): COM ports + adb packages.
+    assert drv.recommended("rndis,diag,adb,acm") == ["zte-usbser", "adb-winusb"], \
         drv.recommended("rndis,diag,adb,acm")
     # Download mode (PID_0256) needs only the serial/boot ports, no adb.
     assert drv.recommended("", "0256") == ["zte-serial"], drv.recommended("", "0256")
-    # The two curated packages are the only ones, and both infs are bundled.
+    # The shipping packages are usbser + adb; the two alternatives exist too.
     names = {p["name"] for p in drv.PACKAGES}
-    assert names == {"zte-serial", "adb-winusb"}, names
+    assert names == {"zte-usbser", "adb-winusb", "zte-winusb", "zte-serial"}, names
     av = {p["name"]: p for p in drv.available()}
-    assert av["zte-serial"]["present"] and av["adb-winusb"]["present"], av
+    assert av["zte-usbser"]["present"] and av["adb-winusb"]["present"], av
+    assert av["zte-usbser"]["inf_path"].endswith("zte_usbser.inf")
     assert av["zte-serial"]["inf_path"].endswith("zxicser.inf")
+    # Only the non-conflicting packages install by default.
+    assert {p["name"] for p in drv.PACKAGES if p.get("default")} == \
+        {"zte-usbser", "adb-winusb"}, drv.PACKAGES
     # The interface map covers the verified MIs (ADB on MI_03, AT on MI_04).
     mis = {m["mi"]: m for m in drv.INTERFACE_MAP}
     assert mis["MI_03"]["iface"] == "ADB" and mis["MI_04"]["iface"] == "AT", mis
+    assert mis["MI_04"]["pkg"] == "zte-usbser", mis
     # pnputil enum parse is pure and case-insensitive on the inf name.
     enum = "Published Name: oem12.inf\nOriginal Name: zxicser.inf\nProvider: ZXIC\n"
     assert "zxicser.inf" in drv.parse_installed(enum), drv.parse_installed(enum)
