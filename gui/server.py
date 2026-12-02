@@ -121,6 +121,9 @@ class _State:
         # so its stored password may be wrong - login then reports a wrong
         # password (not a lockout) and the next sign-in overwrites it.
         self._creds: Dict[Tuple[str, str], Tuple[str, Optional[str]]] = {}
+        # Boxes (keyed like creds) whose root-shell enable was proven to fail,
+        # so the shell UI stops offering a transport we cannot get.
+        self.no_shell: set = set()
         self.lock = threading.Lock()
         self.shell = None                  # the one device shell, shared
         self.shell_transport = ""
@@ -888,22 +891,37 @@ function termClear(){term.clear();RING='';try{sessionStorage.removeItem(BUFKEY);
   if(WS&&WS.readyState===1)WS.send('\r');term.focus();}
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
 async function loadMethods(){try{var d=await (await fetch('/api/shell/methods')).json();
-  var sel=document.getElementById('conn');
-  var usbOpt=sel.querySelector('option[value="usb"]');if(usbOpt)usbOpt.disabled=!d.usb;
-  var autoOpt=sel.querySelector('option[value="auto"]');
-  if(autoOpt){
-    if(d.recommended)autoOpt.textContent='Auto ('+d.recommended+(d.rtt!=null?', '+d.rtt+'ms':'')+')';
-    else autoOpt.textContent='Auto';}
-  // reflect the detected link on the status line
-  if(d.recommended&&sel.value==='auto')document.getElementById('st').innerHTML=' <span class=mut>link: '+d.recommended+'</span>';
-  else if(sel.value==='auto')document.getElementById('st').innerHTML='';
-}catch(e){}}
-loadMethods();userConnect();
+  var autoOpt=document.querySelector('#conn option[value="auto"]');
+  if(autoOpt)autoOpt.textContent=d.recommended?('Auto ('+d.recommended+(d.rtt!=null?', '+d.rtt+'ms':'')+')'):'Auto';
+  // link label = the interface THIS box is reached over (source-bound)
+  document.getElementById('st').innerHTML=d.link?(' <span class=mut>link: '+d.link+'</span>'):'';
+  // auto-discovery: disable shell transports this box can't give
+  var ob=d.obtainable||{};
+  ['telnet','adb','ssh'].forEach(function(t){
+    var o=document.querySelector('#stype option[value="'+t+'"]');if(o)o.disabled=!ob[t];});
+  window.__hasShell=!!d.has_shell;
+  if(!d.has_shell){
+    document.getElementById('recon').disabled=true;
+    document.getElementById('enbtn').disabled=true;
+    document.getElementById('stype').disabled=true;
+    setConn('offline');document.getElementById('connpill').textContent='no shell';
+    term.write('\r\n\x1b[33m[shell] '+((d.no_shell_reason||'no root shell on this device')+'').replace(/[<>]/g,'')+'.\x1b[0m\r\n');
+    term.write('\x1b[2mDevice reads and unlock still work over the web API; the root terminal is not available on this variant.\x1b[0m\r\n');
+    return false;
+  }
+  // if the selected transport got disabled, fall to the first obtainable one
+  var st=document.getElementById('stype');
+  if(st.selectedOptions[0]&&st.selectedOptions[0].disabled){
+    var first=[].slice.call(st.options).filter(function(o){return !o.disabled;})[0];
+    if(first)st.value=first.value;}
+  return true;
+}catch(e){return true;}}
+loadMethods().then(function(ok){if(ok)userConnect();});
 // land on the shell: focus the terminal on open and whenever the view returns
 setTimeout(function(){term.focus();},120);
 document.getElementById('term').addEventListener('mousedown',function(){setTimeout(function(){term.focus();},0);});
 document.addEventListener('visibilitychange',function(){if(!document.hidden){
-  if(!WS)userConnect();term.focus();}});
+  if(!WS&&window.__hasShell!==false)userConnect();term.focus();}});
 window.addEventListener('pageshow',function(){term.focus();});
 function stypeChange(){
   var t=document.getElementById('stype').value;
@@ -2262,34 +2280,61 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- shell handlers --
     def _shell_methods(self):
-        """Detect how the device is reachable and recommend the most stable
-        link. WiFi/LAN both reach the router over IP (same endpoint); USB is a
-        serial path. Best-effort wired-vs-wireless on Windows via netsh."""
+        """Auto-discover which shell transports are OBTAINABLE on this box, over
+        this box's own link. A transport is obtainable if its port is open now,
+        or (telnet/ssh) it can still be enabled over the web - unless a prior
+        enable on this box already failed, which marks it shell-less so the UI
+        disables the terminal instead of failing again. ADB needs its own port.
+        """
         host = self.state.device_host
+        src = self.state.device_source or None
         t0 = time.time()
-        reachable = (shmod.probe_port(host, 4719, timeout=1.5)
-                     or shmod.probe_port(host, 23, timeout=1.0)
-                     or shmod.probe_port(host, 8357, timeout=1.0)
-                     or shmod.probe_port(host, 80, timeout=1.0))
+        telnet = (shmod.probe_port(host, 4719, timeout=1.2, source_ip=src)
+                  or shmod.probe_port(host, 23, timeout=1.0, source_ip=src))
+        ssh = shmod.probe_port(host, 8357, timeout=1.0, source_ip=src)
+        adb = shmod.probe_port(host, 5555, timeout=1.0, source_ip=src)
+        http = shmod.probe_port(host, 80, timeout=1.0, source_ip=src)
+        reachable = bool(telnet or ssh or adb or http)
         rtt = int((time.time() - t0) * 1000) if reachable else None
-        usb = False
-        try:
-            from zlts20 import usb as usbmod
-            usb = bool(usbmod.zte_ports())
-        except Exception:  # noqa: BLE001
-            usb = False
-        link = self._link_type(host) if reachable else None
-        rec = link if reachable else ("usb" if usb else None)
-        return {"ok": True, "reachable": bool(reachable), "rtt": rtt,
-                "usb": usb, "link": link, "recommended": rec}
+        link = self._link_type(host)
+        # A box whose daemon-enable already failed is remembered as shell-less,
+        # so we stop offering a shell we proved we cannot get.
+        failed = self.state.cred_key() in getattr(self.state, "no_shell", set())
+        enableable = bool(http) and not failed
+        obtainable = {
+            "telnet": bool(telnet) or enableable,
+            "ssh": bool(ssh) or enableable,
+            "adb": bool(adb),
+        }
+        has_shell = any(obtainable.values())
+        rec = ("telnet" if obtainable["telnet"] else
+               "ssh" if obtainable["ssh"] else
+               "adb" if obtainable["adb"] else None)
+        reason = "" if has_shell else (
+            "no root shell: this variant does not ship or allow enabling one"
+            if failed else "device is not reachable on this link")
+        return {"ok": True, "reachable": reachable, "rtt": rtt, "link": link,
+                "recommended": rec, "has_shell": has_shell,
+                "obtainable": obtainable,
+                "open": {"telnet": bool(telnet), "ssh": bool(ssh), "adb": bool(adb)},
+                "no_shell_reason": reason}
 
     def _link_type(self, host):
-        """'usb' | 'wifi' | 'lan' | None - which local adapter reaches the device.
+        """'usb' | 'wifi' | 'lan' | None - the link this box is reached over.
 
-        Reuses discover.local_links(), which classifies by the adapter's
-        hardware description, so a USB-RNDIS link (named "Ethernet") is not
-        mistaken for a wired LAN.
+        Prefers the pinned source (device_source), so a box on USB-RNDIS reads
+        as USB even though another box shares 192.168.1.1 over Wi-Fi. Falls back
+        to the default-route adapter only when no source is pinned.
         """
+        from zlts20 import discover as disc
+        src = self.state.device_source
+        if src:
+            try:
+                for l in disc.local_links():
+                    if l.get("ip") == src:
+                        return l.get("kind") or None
+            except Exception:  # noqa: BLE001
+                pass
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             s.connect((host, 9))
@@ -2298,7 +2343,6 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001
             return None
         try:
-            from zlts20 import discover as disc
             for l in disc.local_links():
                 if l.get("ip") == local_ip or disc.same_subnet(l.get("ip", ""), host):
                     return l.get("kind") or None
@@ -2326,6 +2370,9 @@ class _Handler(BaseHTTPRequestHandler):
                     return {"ok": True, "transport": "adb", "banner": banner}
                 res = shmod.enable_shell(c, st.device_host, ssh=(transport == "ssh"))
                 if not res["flagged"]:
+                    # The device refused the daemon-enable goform: this variant
+                    # cannot give a shell. Remember it so the UI stops offering.
+                    st.no_shell.add(st.cred_key())
                     return self._shell_fallback({"ok": False, "error": res["error"]})
                 open_t = "ssh" if (transport == "ssh" and res["ssh_open"]) else (
                     "telnet" if res["telnet_open"] else "")
@@ -2434,7 +2481,9 @@ class _Handler(BaseHTTPRequestHandler):
         st = self.state
         try:
             sh = self._open_root_telnet()
-            res = onbox.clear_login_lockout(sh, device_host=st.device_host)
+            res = onbox.clear_login_lockout(
+                sh, device_host=st.device_host,
+                source_ip=getattr(st, "device_source", "") or "")
             st._authed, st._auth_at, st._auth_err = None, 0.0, ""
             return {"ok": bool(res.get("ok")), **res}
         except Exception as e:  # noqa: BLE001

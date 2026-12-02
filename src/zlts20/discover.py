@@ -372,21 +372,38 @@ def _looks_like_shell(banner: str) -> bool:
             or banner.rstrip().endswith("#")) and "login incorrect" not in b
 
 
-def open_shell(host: str, *, source_ip: Optional[str] = None,
-               timeout: float = 6.0):
-    """Return (shell, transport, login) by trying transports/creds in order.
+def _is_root(sh) -> bool:
+    """True if the shell is uid 0 - so we prefer a real root transport over a
+    stock telnet that logs in as a limited user."""
+    try:
+        return "0" in sh.exec("id -u", settle=0.5).split()
+    except Exception:  # noqa: BLE001
+        return False
 
-    Tries, best-first: no-login busybox telnetd on 23, stock telnet on 23/4719
-    with known creds, then ADB (TCP 5555). Raises RuntimeError if none work.
+
+def open_shell(host: str, *, source_ip: Optional[str] = None,
+               timeout: float = 6.0, password: Optional[str] = None):
+    """Return (shell, transport, login), preferring a ROOT shell.
+
+    Tries, best-first: no-login busybox telnetd on 23, stock telnet on 23/4719,
+    SSH (dropbear), then ADB. The box's shell login is often the router admin
+    password, so `password` is tried first (as root and admin) before the fixed
+    defaults. A telnet that logs in but is NOT root is kept only as a last
+    resort: SSH/ADB (which are root on this family) win. Raises if none work.
     """
     ports = probe_ports(host, source_ip, timeout=1.0)
     tried: List[str] = []
+    # The admin password unlocks dropbear/telnet on many builds; try it first.
+    creds = list(CREDS)
+    if password:
+        creds = [("root", password), ("admin", password)] + creds
+    nonroot = None  # a working-but-not-root telnet, used only if nothing better
 
     # telnet: port 23 first (often a no-login busybox telnetd), then 4719.
     for port in (23, 4719):
         if not ports.get("telnet_nologin" if port == 23 else "telnet_stock"):
             continue
-        for user, pw in CREDS:
+        for user, pw in creds:
             try:
                 sh = shmod.TelnetShell(host, port=port, timeout=timeout,
                                        source_ip=source_ip)
@@ -395,15 +412,21 @@ def open_shell(host: str, *, source_ip: Optional[str] = None,
                 if "zzD1SCzz" in probe or (_looks_like_shell(banner)
                                            and "zzD1SCzz" in sh.exec("echo zzD1SCzz", settle=0.8)):
                     login = "none" if not (user or pw) else "%s/%s" % (user, pw)
-                    return sh, "telnet:%d" % port, login
+                    if _is_root(sh):
+                        return sh, "telnet:%d" % port, login
+                    if nonroot is None:
+                        nonroot = (sh, "telnet:%d" % port, login)
+                    else:
+                        sh.close()
+                    break  # this port logs in but not root; try root transports
                 sh.close()
             except Exception as e:  # noqa: BLE001
                 tried.append("telnet:%d %s/%s: %s" % (port, user, pw, e))
 
-    # SSH: the stock dropbear (box1 8357) - or the native /dropbear a stripped
-    # unit starts once dropbear_enable=y (box2), which is the no-upload path.
+    # SSH: the stock dropbear (8357) - or the native /dropbear a stripped unit
+    # starts once dropbear_enable=y. Dropbear logs in as root on this family.
     if ports.get("ssh"):
-        for user, pw in CREDS:
+        for user, pw in creds:
             try:
                 sh = shmod.connect_ssh(host, username=user or "root", password=pw,
                                        source_ip=source_ip, timeout=timeout)
@@ -414,7 +437,7 @@ def open_shell(host: str, *, source_ip: Optional[str] = None,
             except Exception as e:  # noqa: BLE001
                 tried.append("ssh %s/%s: %s" % (user, pw, e))
 
-    # ADB (TCP) as a fallback.
+    # ADB (TCP) - root, no password.
     if ports.get("adb"):
         try:
             from . import adb
@@ -424,6 +447,9 @@ def open_shell(host: str, *, source_ip: Optional[str] = None,
         except Exception as e:  # noqa: BLE001
             tried.append("adb: %s" % e)
 
+    # No root transport worked; a non-root telnet is better than nothing.
+    if nonroot is not None:
+        return nonroot
     raise RuntimeError("no shell transport worked; tried: " + "; ".join(tried[-6:]))
 
 

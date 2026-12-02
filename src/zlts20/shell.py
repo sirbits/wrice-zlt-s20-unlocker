@@ -285,11 +285,48 @@ _ANSI_CSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _ANSI_OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
+def _strip_ansi(s: str) -> str:
+    return _ANSI_OSC.sub("", _ANSI_CSI.sub("", s))
+
+
 def _ends_with_prompt(buf: bytearray) -> bool:
     """True if the tail looks like a returned busybox shell prompt (``# `` / ``$ ``)."""
-    s = bytes(buf[-96:]).decode("utf-8", "replace")
-    s = _ANSI_OSC.sub("", _ANSI_CSI.sub("", s))
+    s = _strip_ansi(bytes(buf[-96:]).decode("utf-8", "replace"))
     return bool(re.search(r"[#$] $", s)) or s.endswith("# ") or s.endswith("$ ")
+
+
+def _clean_telnet_output(raw: str, cmd: str) -> str:
+    """Return only the command's output: drop ANSI colour, the echoed command
+    (which the shell echoes back, possibly wrapped across lines by the pty), and
+    the trailing ``<path> # `` prompt. Busybox variants differ in colour and
+    prompt (box 1 was plain, box 2 prints ``\\x1b[1;34m..\\x1b[m`` and a long
+    ``/mnt/userdata/etc_rw/nv #`` prompt); without this every reading is polluted.
+    """
+    text = _strip_ansi(raw).replace("\r", "")
+    # drop the trailing shell prompt (``<path> # `` / ``$ ``); the trailing
+    # space is required so a data line ending in a bare ``#`` is not eaten.
+    text = re.sub(r"\n?[^\n]*[#$] +$", "", text)
+    # drop the echoed command: walk cmd char-by-char, skipping any whitespace
+    # the pty inserted (line wraps show up as stray newlines inside the echo).
+    i, matched = 0, True
+    n = len(text)
+    while i < n and text[i] in " \t\n":
+        i += 1
+    for ch in cmd.strip():
+        if ch in " \t":
+            continue
+        while i < n and text[i] in " \t\n":
+            i += 1
+        if i < n and text[i] == ch:
+            i += 1
+        else:
+            matched = False
+            break
+    if matched:
+        while i < n and text[i] in " \t\n":
+            i += 1
+        text = text[i:]
+    return text.strip("\n")
 
 
 class TelnetShell:
@@ -352,7 +389,7 @@ class TelnetShell:
             last = time.time()
             if _ends_with_prompt(chunks):
                 break
-        return self._strip_iac(chunks)
+        return _clean_telnet_output(self._strip_iac(chunks), cmd.rstrip("\n"))
 
     def close(self) -> None:
         try:

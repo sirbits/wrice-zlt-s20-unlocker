@@ -180,3 +180,39 @@ nv tool, model, firmware, lock keys.
 
 mtd0 zloader, mtd1/2 uboot(+mirror), mtd3 nvrofs, mtd4 imagefs,
 mtd5 rootfs (35M), mtd6 resource, mtd7 userdata (66M), mtd8 yaffs.
+
+## Live recon 2026-12-02 (box2 over USB-RNDIS, root telnet 23)
+
+Re-verified on the Transsion DEMO unit (`CPE_S20_new_RR_B-P24U02`, BusyBox
+1.33.1, `uid=0(admin) gid=0(root)`, `uname: Linux TZ 3.4.110-rt140 armv7l`).
+Procs: `goahead` (web), `/bin/webs -x`, `zte_cpe`, `zte_volte_main`, `zte_pcs`.
+
+**`TZ_CMD_SECURE_LOGIN` is the telnet/dropbear ENABLE goform, not a login.**
+In `app.js`, `device_setServer` POSTs
+`{goformId:"TZ_CMD_SECURE_LOGIN", telnetdEnable, dropbearEnable}` to
+`/reqproc/proc_post`. Why a raw call "fails":
+- it is a **write**, so it needs an authenticated session and
+  `CSRFToken: sha256(token)` (the SPA adds this for every `post`; `token` is
+  empty until logged in). Anonymous or raw-token calls are rejected.
+- box2 locks out fast: observed `psw_fail_num_str=2`, `login_lock_time=194`
+  (seconds) - while locked you cannot get a token at all, so the enable fails
+  upstream of the goform.
+- even on success the daemon only starts at **reboot** (`telnetd_enable` /
+  `dropbear_enable` nv flags read by the boot scripts); the nv keys are absent
+  until first set, `telnet_en=n`, `ssh_en=n`.
+
+**Clean no-reboot root SSH (verified):** `/dropbear` (125460 B, at `/`) can be
+started live from any shell: `/dropbear -p 8357 -r /tmp/dbkey` -> 8357 LISTEN
+immediately, no reboot, no upload. So the native path is: get any shell (telnet
+23 injection, or the goform+reboot) -> run `/dropbear` for persistent root SSH.
+
+**Web root `/etc_ro/web`** (read-only): `main.html`, `jquery-3.1.1.min.js`,
+`static/{css,img,js}` - a real Vue SPA (`app.js` 742 KB, chunked). GET API is
+`/reqproc/proc_get` (adds `isTest:false`); writes add `CSRFToken=sha256(token)`.
+
+**Shell output pollution (code impact):** box2's BusyBox echoes the command
+back, colours `ls` with ANSI (`\x1b[1;34m..\x1b[m`) and prints a long prompt
+`/mnt/userdata/etc_rw/nv # `. box1 did not, so readers that split shell output
+were fed the prompt/ANSI as data (garbled Unlock/Files/Device pages). Fixed in
+`shell.TelnetShell.exec` via `_clean_telnet_output` (strips ANSI + echoed cmd +
+trailing prompt).

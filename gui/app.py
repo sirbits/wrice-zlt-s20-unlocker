@@ -354,7 +354,8 @@ class Api:
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
         try:
-            res = onbox.clear_login_lockout(sh, device_host=self._host)
+            res = onbox.clear_login_lockout(sh, device_host=self._host,
+                                            source_ip=self._source or "")
             if res.get("ok"):
                 self._locked = False
                 self._tried_default = False
