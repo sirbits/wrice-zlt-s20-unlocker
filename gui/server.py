@@ -458,6 +458,18 @@ background:currentColor;box-shadow:0 0 0 3px var(--panel)}
 padding:4px 12px;font-size:12px;height:auto;opacity:.78;
 background:rgba(16,20,24,.72);color:#cdd6cf;border-color:rgba(255,255,255,.14)}
 .sh-clear:hover{opacity:1;background:rgba(16,20,24,.92);color:#fff;border-color:rgba(255,255,255,.28)}
+/* ---- tr069 (ACS) view: wider canvas, live header, paired monitor grids ---- */
+.tr069view{max-width:1240px}
+.tr069view .acs-head{display:flex;align-items:center;justify-content:space-between;
+gap:14px;flex-wrap:wrap;margin:18px 0 4px}
+.tr069view .acs-head h1{margin:0}
+.tr069view .acs-head-r{display:flex;align-items:center;gap:10px;min-width:0}
+.acs-chip{display:inline-flex;align-items:center;max-width:460px;overflow:hidden;
+text-overflow:ellipsis;white-space:nowrap;font:600 11px var(--mono);
+padding:6px 10px;border:1px solid var(--line2);background:var(--panel2);color:var(--accent2)}
+.acs-top,.acs-mid{display:grid;grid-template-columns:1fr 1fr;gap:11px;align-items:start}
+.acs-top>.card,.acs-mid>.card{margin:11px 0}
+@media(max-width:900px){.acs-top,.acs-mid{grid-template-columns:1fr}}
 </style>"""
 
 # Per-view persistence: each page is its own full navigation, so without this a
@@ -1056,12 +1068,20 @@ fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').tex
     :' <span class=mut>no root shell yet - log in on the Shell tab, then it will connect here</span>';})();
 </script>"""
 
-_TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
+_TR069 = r"""<div class="wrap tr069view">
 <div style="display:none"><code id="acs"></code></div>
 
+<div class="acs-head">
+<h1>TR-069 / ACS</h1>
+<div class="acs-head-r">
+<span class="connpill is-off" id="acslive" title="live push channel to this console">offline</span>
+<code class="acs-chip" id="acs2" title="this ACS URL">...</code>
+</div>
+</div>
+
+<div class="acs-top">
 <div class="card">
-<div class="cardhead"><h3>Auto Configuration Server</h3>
-<div class="row"><span class="pill">ACS</span> <code id="acs2">...</code></div></div>
+<div class="cardhead"><h3 style="margin:0">Point device at this ACS</h3><span class="pill">ACS</span></div>
 <div class="fgrid c3">
 <div class="field full"><label>Point device at ACS URL</label>
 <input id="seturl" placeholder="ACS URL (blank = this ACS)"></div>
@@ -1073,7 +1093,13 @@ _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
 <span id="setst" class="hint"></span><span id="crst" class="hint"></span></div>
 <div id="devcfg" class="hint" style="margin-top:10px"></div></div>
 
-<div class="card"><div class="cardhead"><h3>Quick tasks (presets)</h3>
+<div class="card">
+<div class="cardhead"><h3 style="margin:0">Last Inform</h3><span class="pill">from device</span></div>
+<div id="inform" class="hint">No device has connected yet.</div>
+<div id="rpcm" class="hint" style="margin-top:8px"></div></div>
+</div>
+
+<div class="card"><div class="cardhead"><h3 style="margin:0">Quick tasks (presets)</h3>
 <span class="hint">queues the right RPCs and pokes the device to run them now (needs the device pointed at this ACS)</span></div>
 <div class="fgrid c3">
 <div class="field"><label>WiFi SSID</label><div class="row" style="gap:6px"><input id="ps_ssid" placeholder="new SSID" style="flex:1"><button onclick="preset('wifi_ssid','ps_ssid')">Set</button></div></div>
@@ -1085,20 +1111,17 @@ _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
 </div>
 <div id="presetst" class="hint" style="margin-top:10px"></div></div>
 
-<div class="grid">
-<div class="card"><h3>Last Inform</h3>
-<div id="inform" class="hint">No device has connected yet.</div>
-<div id="rpcm" class="hint" style="margin-top:8px"></div></div>
-<div class="card"><h3>Operation result log</h3>
+<div class="acs-mid">
+<div class="card"><div class="cardhead"><h3 style="margin:0">Data model <span class="pill" id="pcount"></span></h3>
+<div class="row" style="gap:8px"><button class="pri" onclick="discover()" title="Walk the whole device data model via GetParameterNames">Discover full tree</button>
+<input id="filter" placeholder="filter parameters..." oninput="renderParams()" style="min-width:160px"></div></div>
+<div class="scroll"><table id="params"></table></div></div>
+
+<div class="card"><div class="cardhead"><h3 style="margin:0">Operation result log</h3></div>
 <div id="results" class="scroll" style="font:12px var(--mono)"></div></div>
 </div>
 
-<div class="card"><div class="cardhead"><h3>Data model <span class="pill" id="pcount"></span></h3>
-<div class="row" style="gap:8px"><button class="pri" onclick="discover()" title="Walk the whole device data model via GetParameterNames">Discover full tree</button>
-<input id="filter" placeholder="filter parameters..." oninput="renderParams()" style="min-width:200px"></div></div>
-<div class="scroll"><table id="params"></table></div></div>
-
-<div class="card"><h3>Queue an RPC</h3>
+<div class="card"><div class="cardhead"><h3 style="margin:0">Queue an RPC</h3></div>
 <div class="fgrid c3">
 <div class="field"><label>Method</label>
 <select id="op" onchange="opChange()">
@@ -1136,7 +1159,7 @@ _TR069 = r"""<div class="wrap"><h1>TR-069 / ACS</h1>
 <datalist id="paramlist"></datalist><datalist id="vallist"></datalist>
 <div id="q" class="hint" style="margin-top:10px"></div></div>
 
-<div class="card"><h3>Files &mdash; device &harr; ACS</h3>
+<div class="card"><div class="cardhead"><h3 style="margin:0">Files: device to/from ACS</h3></div>
 <div class="grid">
 <div class="subpanel"><div class="ph">Send to device (Download)</div>
 <div class="field"><label>File from your computer</label>
@@ -1275,12 +1298,13 @@ async function getFromDevice(){var s=document.getElementById('upst');s.innerHTML
 async function loadRecv(){try{var d=await (await fetch('/api/tr069/received')).json();var e=document.getElementById('recvlist');
   if(!d.files||!d.files.length){e.innerHTML='<span class=mut>No files received from the device yet.</span>';return;}
   e.innerHTML='<b style="color:var(--ink)">Received from device:</b> '+d.files.map(function(f){return '<a href="/received/'+encodeURIComponent(f.name)+'">'+esc(f.name)+'</a> ('+(f.size/1024).toFixed(1)+' KB)';}).join(' &middot; ');}catch(e){}}
+function setAcsLive(s){var p=document.getElementById('acslive');if(!p)return;var m={live:['live','is-on'],polling:['polling','is-warn'],offline:['offline','is-off']}[s]||['offline','is-off'];p.className='connpill '+m[1];p.textContent=m[0];}
 var WSOK=false;
 function connectWS(){try{
   var ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws/tr069');
-  ws.onopen=function(){WSOK=true;};
+  ws.onopen=function(){WSOK=true;setAcsLive('live');};
   ws.onmessage=function(){refresh();};
-  ws.onclose=function(){WSOK=false;setTimeout(connectWS,3000);};
+  ws.onclose=function(){WSOK=false;setAcsLive('polling');setTimeout(connectWS,3000);};
   ws.onerror=function(){try{ws.close();}catch(e){}};
 }catch(e){WSOK=false;}}
 opChange();refresh();loadFiles();loadDevCfg();loadRecv();connectWS();

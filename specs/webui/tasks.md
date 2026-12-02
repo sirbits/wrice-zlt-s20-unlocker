@@ -14,6 +14,12 @@
       coloured dot and text can never drift apart (was setting raw colour inline;
       the "no shell" case set text out of band).
 - [x] Terminal bg aligned to the panel (#0b0d10) instead of near-black (#060708).
+- [x] TR-069 (websocket) view layout redone to match the shell system: status
+      header with a live push pill (#acslive, reuses .connpill: live/polling/offline,
+      wired to the /ws/tr069 socket), wider canvas, and two paired responsive grids
+      (point-device + last-inform; data-model + result-log). All element ids and the
+      RPC/preset/files JS preserved; only structure, cardheads and CSS changed.
+      Replaced the "&mdash;" in the Files heading (no em dashes in committed text).
 
 ## Backlog (candidate webui errors - review, do not assume)
 
