@@ -427,6 +427,37 @@ padding-bottom:11px;margin-bottom:15px;border-bottom:1px solid var(--line)}
 .bandtile:hover{border-color:var(--accent)}
 .bandtile input{margin:0;width:15px;height:15px;accent-color:var(--accent)}
 .bandtile.on{border-color:var(--accent);background:var(--accentdim)}
+/* ---- shell (websocket terminal) view: fills the window, no outer scroll ---- */
+.shellview{height:100vh;max-width:none;width:100%;margin:0;
+padding:14px 20px 12px;display:flex;flex-direction:column;gap:11px}
+.shellview .sh-head{display:flex;align-items:center;justify-content:space-between;
+gap:14px;flex-wrap:wrap}
+.shellview .sh-head h1{margin:0}
+.shellview .sh-status{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.shellview .sh-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.shellview .sh-bar .grow{flex:1}
+.shellview .sh-field{display:flex;align-items:center;gap:7px}
+.shellview .sh-field>label{font-size:10px;white-space:nowrap}
+.shellview .sh-term{position:relative;flex:1;min-height:0;display:flex}
+.shellview #term{flex:1;min-height:0;height:auto;width:100%;padding:12px 12px 10px}
+.shellview .sh-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+font-size:12px;color:var(--muted)}
+/* status pill: a coloured dot + label; square to match the console corners */
+.connpill{display:inline-flex;align-items:center;gap:7px;font:600 11px var(--sans);
+padding:5px 11px;border:1px solid var(--line2);
+background:var(--panel2);color:var(--muted);letter-spacing:.2px}
+.connpill::before{content:"";width:7px;height:7px;border-radius:50%;
+background:currentColor;box-shadow:0 0 0 3px var(--panel)}
+.connpill.is-on{color:var(--ok);border-color:#bcd8c3}
+.connpill.is-warn{color:var(--warn);border-color:#e3d3a6}
+.connpill.is-busy{color:var(--accent2);border-color:#e7c3ba}
+.connpill.is-off{color:var(--muted)}
+.connpill.is-busy::before{animation:connpulse 1s ease-in-out infinite}
+@keyframes connpulse{0%,100%{opacity:1}50%{opacity:.3}}
+.sh-clear{position:absolute;right:12px;bottom:12px;z-index:3;
+padding:4px 12px;font-size:12px;height:auto;opacity:.78;
+background:rgba(16,20,24,.72);color:#cdd6cf;border-color:rgba(255,255,255,.14)}
+.sh-clear:hover{opacity:1;background:rgba(16,20,24,.92);color:#fff;border-color:rgba(255,255,255,.28)}
 </style>"""
 
 # Per-view persistence: each page is its own full navigation, so without this a
@@ -819,20 +850,38 @@ async function pull(path,dir){
 load('/');
 </script>"""
 
-_SHELL = r"""<div class="wrap">
-<div class="row" style="justify-content:space-between;margin:22px 0 12px">
-<h1 style="margin:0">Shell <span class="tag" id="host" style="vertical-align:middle">...</span></h1>
-<div class="row"><span class="pill" id="connpill">offline</span><span id="st" class="sub" style="margin:0"></span></div></div>
-<div class="row stoolbar" style="margin-bottom:10px;gap:8px">
-<select id="conn" onchange="userConnect()" title="Connection to the router; Auto picks the most stable detected"><option value="auto">Auto</option><option value="wifi">WiFi</option><option value="lan">LAN cable</option><option value="usb">USB</option></select>
-<select id="stype" onchange="stypeChange()" title="Shell transport"><option value="telnet" selected>telnet (root)</option><option value="adb">ADB (root, no password)</option><option value="ssh">SSH</option></select>
-<button class="pri" id="recon" onclick="userConnect()">Reconnect</button>
-<button id="enbtn" onclick="enableShell()" title="Set the persisted daemon flag and reboot (survives future reboots)">Enable telnet (reboot)</button></div>
-<div style="position:relative">
-<div id="term"></div>
-<button onclick="termClear()" title="Clear screen (keeps the session)" style="position:absolute;right:12px;bottom:12px;z-index:3;padding:4px 11px;font-size:12px;opacity:.82">Clear</button>
+_SHELL = r"""<div class="wrap shellview">
+<div class="sh-head">
+<h1>Shell <span class="tag" id="host" style="vertical-align:middle">...</span></h1>
+<div class="sh-status">
+<span class="pill" id="linklbl" style="display:none"></span>
+<span class="connpill is-off" id="connpill">offline</span>
 </div>
-<div class="hint" style="margin-top:6px">Select text to copy &middot; <span class="kbd">Ctrl+Shift+V</span> or right-click to paste &middot; <span class="kbd">Ctrl+F</span> find &middot; scrollback is kept when you leave and return</div>
+</div>
+
+<div class="sh-bar">
+<div class="sh-field"><label for="stype">Transport</label>
+<select id="stype" onchange="stypeChange()" title="Root shell transport">
+<option value="telnet" selected>telnet (root)</option>
+<option value="adb">ADB (root, no password)</option>
+<option value="ssh">SSH</option></select></div>
+<button class="pri" id="recon" onclick="userConnect()">Reconnect</button>
+<button id="enbtn" onclick="enableShell()" title="Set the persisted daemon flag and reboot (survives future reboots)">Enable telnet (reboot)</button>
+<span class="grow"></span>
+<span id="st" class="sub" style="margin:0"></span>
+</div>
+
+<div class="sh-term">
+<div id="term"></div>
+<button class="sh-clear" onclick="termClear()" title="Clear screen (keeps the session)">Clear</button>
+</div>
+
+<div class="sh-foot">
+<span>Select text to copy</span><span>&middot;</span>
+<span><span class="kbd">Ctrl+Shift+V</span> or right-click to paste</span><span>&middot;</span>
+<span><span class="kbd">Ctrl+F</span> find</span><span>&middot;</span>
+<span>scrollback is kept when you leave and return</span>
+</div>
 </div>
 <link rel="stylesheet" href="/vendor/xterm.css">
 <script src="/vendor/xterm.js"></script>
@@ -841,7 +890,7 @@ _SHELL = r"""<div class="wrap">
 var BUFKEY='wrice:shellbuf:'+((window.__DEV__)||'');
 var term=new Terminal({cursorBlink:true,scrollback:10000,
   fontFamily:'"Cascadia Mono","JetBrains Mono","Consolas",monospace',fontSize:13,
-  theme:{background:'#060708',foreground:'#b7c0b9',cursor:'#9aa7a0',selectionBackground:'#2b4f4a'}});
+  theme:{background:'#0b0d10',foreground:'#b7c0b9',cursor:'#9aa7a0',selectionBackground:'#2b4f4a'}});
 var fit=new FitAddon.FitAddon();term.loadAddon(fit);
 term.open(document.getElementById('term'));
 function doFit(){try{fit.fit();}catch(e){}}
@@ -856,18 +905,22 @@ function ringAdd(s){RING+=s;if(RING.length>80000)RING=RING.slice(RING.length-800
 window.addEventListener('beforeunload',function(){try{sessionStorage.setItem(BUFKEY,RING);}catch(e){}});
 
 var WS=null,retry=0,want=true,dec=(window.TextDecoder?new TextDecoder():null);
-function setConn(state){var p=document.getElementById('connpill');
-  var m={connected:['connected','var(--ok)'],connecting:['connecting...','var(--muted)'],
-    reconnecting:['reconnecting...','var(--warn)'],offline:['offline','var(--muted)']}[state]
-    ||['offline','var(--muted)'];p.textContent=m[0];p.style.color=m[1];}
+// one place maps a state to the pill's label + colour class, so the status
+// dot and text never drift apart
+function setConn(state){var p=document.getElementById('connpill');if(!p)return;
+  var m={connected:['connected','is-on'],connecting:['connecting...','is-busy'],
+    reconnecting:['reconnecting...','is-warn'],offline:['offline','is-off'],
+    noshell:['no shell','is-off']}[state]||['offline','is-off'];
+  p.textContent=m[0];p.className='connpill '+m[1];p.style.color='';}
 function userConnect(){retry=0;want=true;connect();}
 function connect(){
   want=true;
   if(WS){try{WS.onclose=null;WS.close();}catch(e){}WS=null;}
   document.getElementById('st').textContent='';
   setConn(retry?'reconnecting':'connecting');
-  var q='?transport='+encodeURIComponent(document.getElementById('stype').value)+
-        '&method='+encodeURIComponent(document.getElementById('conn').value);
+  // the box and its link are fixed for this console (chosen in the desktop
+  // app); only the transport is a choice, so that is all the socket needs
+  var q='?transport='+encodeURIComponent(document.getElementById('stype').value);
   var ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws/shell'+q);
   ws.binaryType='arraybuffer';WS=ws;
   ws.onopen=function(){retry=0;setConn('connected');doFit();term.focus();
@@ -917,10 +970,12 @@ function termClear(){term.clear();RING='';try{sessionStorage.removeItem(BUFKEY);
   if(WS&&WS.readyState===1)WS.send('\r');term.focus();}
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
 async function loadMethods(){try{var d=await (await fetch('/api/shell/methods')).json();
-  var autoOpt=document.querySelector('#conn option[value="auto"]');
-  if(autoOpt)autoOpt.textContent=d.recommended?('Auto ('+d.recommended+(d.rtt!=null?', '+d.rtt+'ms':'')+')'):'Auto';
-  // link label = the interface THIS box is reached over (source-bound)
-  document.getElementById('st').innerHTML=d.link?(' <span class=mut>link: '+d.link+'</span>'):'';
+  // show the link this box is reached over, plus the auto-recommended transport
+  var ll=document.getElementById('linklbl');
+  if(ll){var bits=[];if(d.link)bits.push(d.link);
+    if(d.recommended)bits.push('best: '+d.recommended+(d.rtt!=null?' '+d.rtt+'ms':''));
+    if(bits.length){ll.textContent=bits.join(' · ');ll.style.display='';}else ll.style.display='none';}
+  document.getElementById('st').textContent='';
   // auto-discovery: disable shell transports this box can't give
   var ob=d.obtainable||{};
   ['telnet','adb','ssh'].forEach(function(t){
@@ -930,7 +985,7 @@ async function loadMethods(){try{var d=await (await fetch('/api/shell/methods'))
     document.getElementById('recon').disabled=true;
     document.getElementById('enbtn').disabled=true;
     document.getElementById('stype').disabled=true;
-    setConn('offline');document.getElementById('connpill').textContent='no shell';
+    setConn('noshell');
     term.write('\r\n\x1b[33m[shell] '+((d.no_shell_reason||'no root shell on this device')+'').replace(/[<>]/g,'')+'.\x1b[0m\r\n');
     term.write('\x1b[2mDevice reads and unlock still work over the web API; the root terminal is not available on this variant.\x1b[0m\r\n');
     return false;
@@ -940,6 +995,7 @@ async function loadMethods(){try{var d=await (await fetch('/api/shell/methods'))
   if(st.selectedOptions[0]&&st.selectedOptions[0].disabled){
     var first=[].slice.call(st.options).filter(function(o){return !o.disabled;})[0];
     if(first)st.value=first.value;}
+  syncEnableLabel();
   return true;
 }catch(e){return true;}}
 loadMethods().then(function(ok){if(ok)userConnect();});
@@ -949,10 +1005,10 @@ document.getElementById('term').addEventListener('mousedown',function(){setTimeo
 document.addEventListener('visibilitychange',function(){if(!document.hidden){
   if(!WS&&window.__hasShell!==false)userConnect();term.focus();}});
 window.addEventListener('pageshow',function(){term.focus();});
-function stypeChange(){
+function syncEnableLabel(){
   var t=document.getElementById('stype').value;
-  document.getElementById('enbtn').textContent=(t==='adb'?'Enable ADB (reboot)':t==='ssh'?'Enable SSH (reboot)':'Enable telnet (reboot)');
-  userConnect();}
+  document.getElementById('enbtn').textContent=(t==='adb'?'Enable ADB (reboot)':t==='ssh'?'Enable SSH (reboot)':'Enable telnet (reboot)');}
+function stypeChange(){syncEnableLabel();userConnect();}
 async function enableShell(){var t=document.getElementById('stype').value;
   term.write('\r\n[enable] setting the persisted '+t+' flag and rebooting the router (~2.5 min, it then stays on after boots)...\r\n');
   var d=await post('/api/shell/reboot',{transport:t});
