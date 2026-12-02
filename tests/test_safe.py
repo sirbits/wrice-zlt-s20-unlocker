@@ -314,6 +314,90 @@ def offline() -> None:
     assert fake.store["psw_fail_num_str"] == "0", fake.store
     print("lockout: PASS (anonymous read, nv reset 5 -> 0)")
 
+    # -- guarded cross-flash (reflash.py): backup + identity + confirm -----
+    from zlts20 import reflash as rf
+
+    # The S20 family MTD map; box1 and box2 are byte-identical here.
+    proc_mtd = (
+        'dev:    size   erasesize  name\n'
+        'mtd0: 00080000 00020000 "zloader"\n'
+        'mtd1: 00080000 00020000 "uboot"\n'
+        'mtd2: 00080000 00020000 "uboot1"\n'
+        'mtd3: 00100000 00020000 "nvrofs"\n'
+        'mtd4: 00a00000 00020000 "imagefs"\n'
+        'mtd5: 02300000 00020000 "rootfs"\n'
+        'mtd6: 00400000 00020000 "resource"\n'
+        'mtd7: 04200000 00020000 "userdata"\n'
+        'mtd8: 00400000 00020000 "yaffs"\n'
+    )
+    parts = rf.parse_mtd(proc_mtd)
+    assert len(parts) == 9 and parts[4]["name"] == "imagefs", parts
+    assert parts[5]["size"] == 0x02300000, parts[5]
+
+    # Only the OS/shell partitions are default targets; bootloader, NV and
+    # userdata are protected and can never be chosen.
+    assert rf.default_targets(parts) == ["/dev/mtd4", "/dev/mtd5"], \
+        rf.default_targets(parts)
+    for name in ("zloader", "uboot", "uboot1", "nvrofs", "userdata", "yaffs"):
+        assert rf.is_protected(name), name
+    for name in ("imagefs", "rootfs"):
+        assert not rf.is_protected(name) and rf.role_of(name) == "shell", name
+    cls = {p["name"]: p for p in rf.classify(parts)}
+    assert cls["nvrofs"]["role"] == "protected" and not cls["nvrofs"]["flashable"]
+    assert cls["rootfs"]["suggested"] and cls["resource"]["role"] == "other"
+
+    # Identity: same board + identical layout passes; a different SoC or a
+    # shifted layout is refused.
+    info1 = {"hw_version": "7520V3SCV2.01.01.02P33-CPE", "soc": "ZX297520V3"}
+    info2 = {"hw_version": "7520V3SCV2.01.01.02P24U02-CPE", "soc": "ZX297520V3"}
+    v = rf.verify_identity(parts, parts, info1, info2)
+    assert v["ok"] and v["soc_ok"] and v["layout_ok"], v
+    other_soc = rf.verify_identity(parts, parts, info1,
+                                   {"hw_version": "9999X.P01-CPE", "soc": "OTHER"})
+    assert not other_soc["ok"] and not other_soc["soc_ok"], other_soc
+    shifted = [dict(p) for p in parts]
+    shifted[5] = dict(shifted[5], size=123)
+    assert not rf.compare_layout(parts, shifted)["ok"]
+
+    # Flash-tool discovery picks the safest available; dd is last resort.
+    probe = "HAVE:flashcp\nHAVE:nandwrite\nHAVE:flash_erase\n"
+    tools = rf.parse_tools(probe)
+    assert rf.pick_tool(tools) == "flashcp", tools
+    assert rf.pick_tool(["dd"]) == "dd" and rf.pick_tool([]) == ""
+    assert rf.write_commands("flashcp", "/dev/mtd5", "/tmp/r.img") == \
+        ["flashcp -v '/tmp/r.img' /dev/mtd5"]
+    nw = rf.write_commands("nandwrite", "/dev/mtd4", "/tmp/i.img")
+    assert nw[0] == "flash_erase /dev/mtd4 0 0" and nw[1].startswith("nandwrite -p")
+    assert "mtdblock5" in rf.readback_cmd("/dev/mtd5", 100)
+
+    # A write is gated: no backup => not ready; selecting a protected partition
+    # or an oversize image is rejected; the confirm token is deterministic.
+    tgt = [{"dev": "/dev/mtd4", "sha": "a" * 64, "size": 0x900000},
+           {"dev": "/dev/mtd5", "sha": "b" * 64, "size": 0x2000000}]
+    plan_no_bk = rf.build_plan(parts, info2, tgt, backup_done=False,
+                               identity=v)
+    assert not plan_no_bk["ready"] and plan_no_bk["gates"]["backup_done"] is False
+    plan_ok = rf.build_plan(parts, info2, tgt, backup_done=True, identity=v)
+    assert plan_ok["ready"] and plan_ok["token"], plan_ok
+    assert plan_ok["token"] == rf.confirm_token(plan_ok["dst_id"],
+                                                plan_ok["targets"]), plan_ok
+    # changing an image changes the token (type-to-confirm can't be stale)
+    tgt2 = [dict(tgt[0], sha="c" * 64), tgt[1]]
+    assert rf.build_plan(parts, info2, tgt2, backup_done=True,
+                         identity=v)["token"] != plan_ok["token"]
+    # protected partition and oversize image are refused
+    bad = rf.validate_targets(parts, [{"dev": "/dev/mtd3", "sha": "x",
+                                       "size": 10}])
+    assert not bad["ok"] and "protected" in " ".join(bad["reasons"])
+    big = rf.validate_targets(parts, [{"dev": "/dev/mtd4", "sha": "x",
+                                       "size": 0x9000000}])
+    assert not big["ok"] and "larger than the partition" in " ".join(big["reasons"])
+    # a verified-identity failure also blocks readiness
+    plan_badid = rf.build_plan(parts, info2, tgt, backup_done=True,
+                               identity=other_soc)
+    assert not plan_badid["ready"] and plan_badid["gates"]["identity_ok"] is False
+    print("reflash: PASS (targets, protect, identity, tools, confirm token)")
+
 
 
 

@@ -967,7 +967,74 @@ _FIRMWARE = r"""<div class="wrap">
 <button id="btnDumpAll" onclick="fwDump('')" disabled>Dump all to Desktop</button></div></div>
 <div class="sub" style="margin:0 0 8px"><span id="fwconn" class="mut">root shell: not connected</span><span id="fwst"></span></div>
 <div class="card pad0" style="padding:0;margin-top:6px"><table id="fwtbl" data-keep><tr><td class="sub" style="padding:16px">List partitions to begin. This opens a root shell on the device (connect it in Shell first if it needs a login), reads <code>/proc/mtd</code>, and streams each partition out as base64 to your Desktop.</td></tr></table></div>
+<div class="card" id="reflashcard" style="margin-top:16px;border:1px solid #c0392b">
+<h3 style="margin:0 0 6px;color:#c0392b">Cross-flash box1 OS onto this unit (advanced)</h3>
+<div class="sub" style="margin:0 0 10px">Flashes box1's <code>imagefs</code> + <code>rootfs</code> so a stripped DEMO unit regains the clean shell endpoints it lacks (telnetd, rc.sshd, the TZ_CMD_SECURE_LOGIN handler). This can brick the unit. Only the OS partitions are written; the bootloader, NV (IMEI / RF calibration) and userdata are never touched, so this unit keeps its own identity. Owner-driven: nothing runs without a full backup, a verified hardware match, and the exact confirm code typed back. Prepare the source first by dumping box1 with "Dump all to Desktop" while box1 is the connected unit.</div>
+<div class="row" style="gap:8px;flex-wrap:wrap"><button onclick="rfInspect()">Inspect this unit</button>
+<button id="rfBackup" onclick="rfBackup()" disabled>1. Back up all partitions</button></div>
+<div id="rfparts" class="sub" style="margin-top:8px"></div>
+<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center"><label class="mut">2. Source firmware (a box1 dump):</label>
+<select id="rfsrc" disabled><option value="">none found - dump box1 first</option></select>
+<button id="rfArm" onclick="rfArm()" disabled>3. Arm</button></div>
+<div id="rfplan" class="sub" style="margin-top:8px"></div>
+<div class="row" id="rfconfirmrow" style="gap:8px;margin-top:8px;display:none;align-items:center"><label class="mut">4. Type the confirm code to flash:</label>
+<input id="rftok" style="width:120px" placeholder="code"><button id="rfWrite" class="pri" style="background:#c0392b" onclick="rfWrite()">Flash now</button></div>
+<div id="rfst" class="sub" style="margin-top:8px"></div>
 </div>
+</div>
+<script>
+var RF={parts:[],sources:[],backupDone:false,token:''};
+function rfSet(id,html){document.getElementById(id).innerHTML=html;}
+async function rfInspect(){var s=document.getElementById('rfst');s.innerHTML=' <span class=mut>inspecting...</span>';
+  if(!await ensureLineShell()){s.innerHTML=' <span class=bad>no root shell - connect it on the Shell page first</span>';return;}
+  var d=await post('/api/reflash/inspect',{});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}
+  RF.parts=d.parts;RF.sources=d.sources||[];RF.backupDone=!!d.backup;
+  var t='<table><tr><th></th><th>Device</th><th>Name</th><th>Size</th><th>Role</th></tr>';
+  d.parts.forEach(function(p){var chk=p.flashable?('<input type=checkbox class=rfchk value="'+p.dev+'"'+(p.suggested?' checked':'')+'>'):'';
+    var role=p.role==='protected'?'<span class=bad>protected</span>':(p.role==='shell'?'<span class=ok>OS/shell</span>':p.role);
+    t+='<tr><td>'+chk+'</td><td><code>'+p.dev+'</code></td><td>'+p.name+'</td><td>'+(p.size/1024).toFixed(0)+' KB</td><td>'+role+'</td></tr>';});
+  t+='</table><div class=mut style="margin-top:6px">flash tool: <b>'+(d.flash_tool||'none')+'</b> &middot; this unit: <b>'+(d.dst_id||'?')+'</b> &middot; backup: '+(d.backup?('<span class=ok>found</span>'):('<span class=bad>none yet</span>'))+'</div>';
+  rfSet('rfparts',t);
+  var sel=document.getElementById('rfsrc');sel.disabled=false;sel.innerHTML='';
+  if(!RF.sources.length){sel.innerHTML='<option value="">none found - dump box1 first</option>';}
+  RF.sources.forEach(function(sc){sel.innerHTML+='<option value="'+sc.dir+'">'+(sc.host||'?')+' ('+((sc.info&&sc.info.firmware)||'')+') '+sc.files+' parts</option>';});
+  document.getElementById('rfBackup').disabled=false;
+  document.getElementById('rfArm').disabled=!RF.sources.length;
+  s.innerHTML=' <span class=ok>ready - back up first, then pick a source and arm</span>';}
+async function rfBackup(){var s=document.getElementById('rfst');
+  if(!confirm('Dump every partition of this unit to Desktop? This is the safety backup and can take a while.'))return;
+  s.innerHTML=' <span class=mut>backing up all partitions (slow)...</span>';
+  var d=await post('/api/reflash/backup',{});if(!d.ok){s.innerHTML=' <span class=bad>backup failed: '+(d.error||(d.results||[]).map(function(r){return r.ok?'':(r.dev+' ERR');}).filter(Boolean).join(', '))+'</span>';return;}
+  RF.backupDone=true;s.innerHTML=' <span class=ok>backup complete: '+d.dir+'</span>';}
+async function rfArm(){var s=document.getElementById('rfst');
+  var src=document.getElementById('rfsrc').value;if(!src){s.innerHTML=' <span class=bad>pick a source firmware folder (dump box1 first)</span>';return;}
+  var tg=[].slice.call(document.querySelectorAll('.rfchk:checked')).map(function(c){return c.value;});
+  if(!tg.length){s.innerHTML=' <span class=bad>select at least one partition to flash</span>';return;}
+  s.innerHTML=' <span class=mut>arming...</span>';
+  var d=await post('/api/reflash/arm',{source_dir:src,targets:tg});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}
+  var pl=d.plan,id=d.identity||{};
+  var g=pl.gates||{},gl='backup '+(g.backup_done?'ok':'MISSING')+', identity '+(g.identity_ok===false?'MISMATCH':(g.identity_ok?'ok':'?'))+', targets '+(g.targets_ok?'ok':'bad');
+  var rows=(pl.targets||[]).map(function(t){return t.dev+' '+t.name+' ('+(t.size/1024).toFixed(0)+' KB)';}).join(', ');
+  var h='<div>source: <b>'+((d.plan.source&&d.plan.source.host)||'?')+'</b> &rarr; this unit</div>'+
+    '<div>identity: '+(id.ok?'<span class=ok>match</span>':'<span class=bad>'+((id.reasons||['mismatch']).join('; '))+'</span>')+'</div>'+
+    '<div>will write: '+rows+'</div>'+(pl.missing&&pl.missing.length?('<div class=bad>source has no image for: '+pl.missing.join(', ')+'</div>'):'')+
+    '<div>gates: '+gl+'</div>';
+  rfSet('rfplan',h);
+  var row=document.getElementById('rfconfirmrow');
+  if(pl.ready&&pl.token){RF.token=pl.token;RF.src=src;RF.targets=tg;row.style.display='flex';
+    document.getElementById('rftok').placeholder=pl.token;
+    s.innerHTML=' <span class=ok>armed - type the code <b>'+pl.token+'</b> to flash</span>';}
+  else{row.style.display='none';s.innerHTML=' <span class=bad>not ready: '+((pl.reasons&&pl.reasons.join('; '))||gl)+'</span>';}}
+async function rfWrite(){var s=document.getElementById('rfst');
+  var tok=(document.getElementById('rftok').value||'').trim();
+  if(tok!==RF.token){s.innerHTML=' <span class=bad>code does not match - re-arm and type it exactly</span>';return;}
+  if(!confirm('FLASH this unit now? box1 OS will overwrite the selected partitions. Do not unplug or power off until it reports done.'))return;
+  s.innerHTML=' <span class=mut>flashing (do not disconnect)...</span>';
+  var d=await post('/api/reflash/write',{source_dir:RF.src,targets:RF.targets,token:tok});
+  if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||(d.results||[]).map(function(r){return r.ok?'':(r.dev+': '+(r.error||'ERR'));}).filter(Boolean).join('; '))+'</span>';return;}
+  var rl=(d.results||[]).map(function(r){return r.dev+' '+(r.verified?'verified':(r.ok?'written':'FAIL'));}).join(', ');
+  s.innerHTML=' <span class=ok>done: '+rl+'</span><div class=mut style="margin-top:4px">'+(d.note||'')+'</div>';}
+</script>
 <script>
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
 function setFwConn(on){var p=document.getElementById('fwconn');p.textContent=on?'root shell: ready':'root shell: not connected';p.style.color=on?'var(--ok)':'var(--muted)';
@@ -1839,6 +1906,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._fw_list())
         elif p == "/api/fw/dump":
             self._json(self._fw_dump(b))
+        elif p == "/api/reflash/inspect":
+            self._json(self._reflash_inspect(b))
+        elif p == "/api/reflash/backup":
+            self._json(self._reflash_backup(b))
+        elif p == "/api/reflash/arm":
+            self._json(self._reflash_arm(b))
+        elif p == "/api/reflash/write":
+            self._json(self._reflash_write(b))
         elif p == "/api/tr069/queue":
             self._json(self._tr069_queue(b))
         elif p == "/api/tr069/clear":
@@ -3011,6 +3086,245 @@ class _Handler(BaseHTTPRequestHandler):
                     r.update({"dev": p["dev"], "name": p.get("name", "")})
                     results.append(r)
                 return {"ok": any(r.get("ok") for r in results), "dir": out_dir, "result": results}
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "error": str(e)}
+
+    # -- guarded cross-flash (reflash box1's OS onto box2) -----------------
+    #
+    # box2's DEMO build stripped the clean shell endpoints (telnetd, rc.sshd,
+    # the TZ_CMD_SECURE_LOGIN handler); box1's retail OS has them and the
+    # hardware is identical, so flashing box1's imagefs+rootfs onto box2 is the
+    # fix. This is the only path here that can brick the unit, so it is strictly
+    # owner-driven: nothing runs without a full backup, a verified hardware
+    # match, and the exact confirm token typed back. See zlts20/reflash.py.
+    REFLASH_DIR = os.path.join(os.path.expanduser("~"), "Desktop", "zlts20-firmware")
+
+    def _reflash_snapshot(self, sh):
+        """Live identity of the connected unit: partition table, hw info, tools."""
+        from zlts20 import firmware as fw, reflash as rf, onbox
+        parts = fw.read_mtd(sh)
+        info = {"hw_version": onbox.nv_get(sh, "hw_version"),
+                "firmware": onbox.nv_get(sh, "wa_inner_version")}
+        cpu = sh.exec("cat /proc/cpuinfo", settle=0.8)
+        m = re.search(r"(?im)^\s*(?:Hardware|model)\s*:\s*(.+)$", cpu)
+        info["soc"] = m.group(1).strip() if m else ""
+        tools = rf.parse_tools(sh.exec(rf.tool_probe_cmd(), settle=0.8))
+        return parts, info, tools
+
+    def _reflash_inspect(self, b):
+        from zlts20 import reflash as rf
+        st = self.state
+        with st.lock:
+            try:
+                sh = self._ensure_device_shell()
+                parts, info, tools = self._reflash_snapshot(sh)
+                dst_id = rf._soc_key(info)
+                return {"ok": True, "host": st.device_host,
+                        "parts": rf.classify(parts), "info": info,
+                        "tools": tools, "flash_tool": rf.pick_tool(tools),
+                        "dst_id": dst_id,
+                        "sources": self._reflash_sources(),
+                        "backup": self._find_backup(st.device_host)}
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "error": str(e)}
+
+    def _reflash_sources(self):
+        """Dump folders that carry a manifest, usable as a flash source (box1)."""
+        out = []
+        try:
+            for name in sorted(os.listdir(self.REFLASH_DIR)):
+                mf = os.path.join(self.REFLASH_DIR, name, "manifest.json")
+                if os.path.isfile(mf):
+                    try:
+                        m = json.loads(Path(mf).read_text(encoding="utf-8"))
+                        out.append({"dir": os.path.join(self.REFLASH_DIR, name),
+                                    "host": m.get("host", ""),
+                                    "info": m.get("info", {}),
+                                    "files": len(m.get("files", []))})
+                    except (OSError, ValueError):
+                        pass
+        except OSError:
+            pass
+        return out
+
+    def _find_backup(self, host):
+        """A full backup folder for `host` (manifest covering every partition)."""
+        for s in self._reflash_sources():
+            if s["host"] == host and s["files"] >= 8:
+                return s
+        return None
+
+    def _reflash_backup(self, b):
+        """Dump every partition of the connected unit, with a manifest. This is
+        the mandatory first step; a write refuses without it."""
+        import hashlib
+        st = self.state
+        with st.lock:
+            try:
+                from zlts20 import firmware as fw
+                sh = self._ensure_device_shell()
+                parts, info, _tools = self._reflash_snapshot(sh)
+                ts = time.strftime("%Y%m%d-%H%M%S")
+                safe_host = re.sub(r"[^0-9A-Za-z._-]", "_", st.device_host or "dev")
+                out_dir = os.path.join(self.REFLASH_DIR,
+                                       "backup-%s-%s" % (safe_host, ts))
+                os.makedirs(out_dir, exist_ok=True)
+                files, results = [], []
+                for p in parts:
+                    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", p.get("name", "")) \
+                        or p["dev"].split("/")[-1]
+                    fn = "%s_%s.bin" % (p["dev"].split("/")[-1], safe)
+                    local = os.path.join(out_dir, fn)
+                    r = self._pull(sh, p["dev"], local)
+                    rec = {"dev": p["dev"], "name": p.get("name", ""),
+                           "ok": bool(r.get("ok")), "error": r.get("error", "")}
+                    if r.get("ok"):
+                        data = Path(local).read_bytes()
+                        files.append({"dev": p["dev"], "name": p.get("name", ""),
+                                      "size": len(data), "sha": hashlib.sha256(data).hexdigest(),
+                                      "file": fn})
+                        rec["bytes"] = len(data)
+                    results.append(rec)
+                ok = all(r["ok"] for r in results) and len(results) == len(parts)
+                manifest = {"host": st.device_host, "source": st.device_source,
+                            "when": ts, "info": info, "parts": parts, "files": files}
+                Path(os.path.join(out_dir, "manifest.json")).write_text(
+                    json.dumps(manifest, indent=1), encoding="utf-8")
+                return {"ok": ok, "dir": out_dir, "results": results,
+                        "complete": ok}
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "error": str(e)}
+
+    def _reflash_plan(self, sh, b):
+        """Shared planner for arm + write: load the source, verify identity, and
+        build the guarded plan (targets, token, gates). No device write."""
+        from zlts20 import reflash as rf
+        st = self.state
+        src_dir = (b.get("source_dir") or "").strip()
+        if not src_dir or not os.path.isfile(os.path.join(src_dir, "manifest.json")):
+            return None, {"ok": False, "error": "pick a source firmware folder (a box1 dump with a manifest)"}
+        src = json.loads(Path(os.path.join(src_dir, "manifest.json")).read_text(encoding="utf-8"))
+        if src.get("host") == st.device_host:
+            return None, {"ok": False, "error": "source and target are the same unit; dump box1 as the source, flash box2 here"}
+        dst_parts, dst_info, tools = self._reflash_snapshot(sh)
+        identity = rf.verify_identity(src.get("parts", []), dst_parts,
+                                      src.get("info", {}), dst_info)
+        src_by_dev = {f["dev"]: f for f in src.get("files", [])}
+        sel = b.get("targets") or rf.default_targets(dst_parts)
+        targets, missing = [], []
+        for dev in sel:
+            f = src_by_dev.get(dev)
+            if not f:
+                missing.append(dev)
+                continue
+            targets.append({"dev": dev, "sha": f["sha"], "size": f["size"],
+                            "file": os.path.join(src_dir, f["file"]),
+                            "name": f.get("name", "")})
+        backup = self._find_backup(st.device_host)
+        plan = rf.build_plan(dst_parts, dst_info, targets,
+                             backup_done=bool(backup), identity=identity)
+        plan.update({"flash_tool": rf.pick_tool(tools), "tools": tools,
+                     "missing": missing, "backup": backup,
+                     "source": {"host": src.get("host"), "info": src.get("info", {})}})
+        return (dst_parts, targets, plan), {"ok": True, "plan": plan,
+                                            "identity": identity}
+
+    def _reflash_arm(self, b):
+        st = self.state
+        with st.lock:
+            try:
+                sh = self._ensure_device_shell()
+                _ctx, resp = self._reflash_plan(sh, b)
+                return resp
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "error": str(e)}
+
+    def _reflash_write(self, b):
+        """Flash the selected box1 partitions onto the connected box2. Refuses
+        unless the plan is ready (backup + identity + valid targets) and the
+        operator echoed the exact confirm token. One partition at a time: stage
+        to /tmp, erase+write with the unit's own flash tool, read back, verify."""
+        import hashlib
+        from zlts20 import reflash as rf, onbox
+        from urllib.parse import quote
+        st = self.state
+        with st.lock:
+            try:
+                sh = self._ensure_device_shell()
+                ctx, resp = self._reflash_plan(sh, b)
+                if not resp.get("ok"):
+                    return resp
+                _dst_parts, targets, plan = ctx
+                if not plan.get("ready"):
+                    return {"ok": False, "error": "not ready to flash",
+                            "gates": plan.get("gates"), "reasons": plan.get("reasons")}
+                if (b.get("token") or "").strip() != plan.get("token"):
+                    return {"ok": False, "error": "confirm token does not match; re-arm and type it exactly"}
+                tool = plan.get("flash_tool")
+                if not tool:
+                    return {"ok": False, "error": "the unit has no flash-write tool (flashcp/nandwrite); cannot write safely"}
+                # Write only over a telnet root shell: its marker-wait blocks for
+                # the full flash, and there is no SSH/ADB channel to tear down
+                # mid-write (a disconnect during a NAND write is how units brick).
+                raw = getattr(self.state, "shell", None)
+                if not (raw and hasattr(raw, "_write") and hasattr(raw, "_read")
+                        and getattr(raw, "sock", None) is not None):
+                    return {"ok": False, "error": "flashing needs a telnet root shell; open one on the Shell page, then retry (SSH/ADB are not used for the write to avoid a mid-flash disconnect)"}
+                lan = self._lan_ip()
+                if not lan or lan.startswith("127."):
+                    return {"ok": False, "error": "no LAN route to the device; connect over Wi-Fi/LAN (not USB) to transfer the image"}
+                results = []
+                for t in targets:
+                    dev = t["dev"]
+                    stage = re.sub(r"[^A-Za-z0-9_.-]", "_", t.get("name") or dev.split("/")[-1])
+                    src_file = t["file"]
+                    PUSH_DIR.mkdir(parents=True, exist_ok=True)
+                    staged = PUSH_DIR / ("reflash_%s.img" % stage)
+                    data = Path(src_file).read_bytes()
+                    staged.write_bytes(data)
+                    remote = "/tmp/reflash_%s.img" % stage
+                    rec = {"dev": dev, "name": t.get("name"), "steps": []}
+                    try:
+                        url = "http://%s/files/%s" % (self._file_base(), quote(staged.name))
+                        push = onbox.push_file(sh, url, remote, timeout=120)
+                        rec["steps"].append("staged %d bytes -> %s (%s)"
+                                            % (len(data), remote, "ok" if push.get("ok") else "FAIL"))
+                        if not push.get("ok"):
+                            rec.update({"ok": False, "error": "image transfer failed"})
+                            results.append(rec); continue
+                        dsz = sh.exec("wc -c < '%s' 2>/dev/null" % remote, settle=0.8)
+                        ddig = re.findall(r"\d+", dsz.replace("\r", ""))
+                        if not ddig or int(ddig[-1]) != len(data):
+                            rec.update({"ok": False, "error": "staged image is truncated on the device"})
+                            results.append(rec); continue
+                        for cmd in rf.write_commands(tool, dev, remote):
+                            out = self._wait_cmd(sh, cmd, timeout=300)
+                            rec["steps"].append("%s -> %s" % (cmd, (out or "").strip()[-120:]))
+                        # read the written region back and compare its hash
+                        vtmp = "/tmp/_wr_verify.bin"
+                        self._wait_cmd(sh, rf.readback_cmd(dev, len(data), vtmp), timeout=120)
+                        import tempfile
+                        vf = os.path.join(tempfile.gettempdir(), "zlts20_verify_%s.bin" % stage)
+                        vr = self._pull(sh, vtmp, vf)
+                        verified = False
+                        if vr.get("ok"):
+                            back = Path(vf).read_bytes()[:len(data)]
+                            verified = hashlib.sha256(back).hexdigest() == t["sha"]
+                        rec.update({"ok": True, "verified": verified})
+                        sh.exec("rm -f '%s' '%s' 2>/dev/null" % (remote, vtmp), settle=0.4)
+                    except Exception as e:  # noqa: BLE001
+                        rec.update({"ok": False, "error": str(e)})
+                    finally:
+                        try:
+                            staged.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    results.append(rec)
+                all_ok = all(r.get("ok") for r in results)
+                all_ver = all(r.get("verified") for r in results)
+                return {"ok": all_ok, "verified": all_ver, "tool": tool,
+                        "results": results,
+                        "note": "Reboot box2 to boot the new OS. box2's NV (IMEI/calibration) and userdata were left untouched."}
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": str(e)}
 

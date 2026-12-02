@@ -103,6 +103,17 @@ on box2. Caveats (why "works fine without problem" is not guaranteed):
   the full box1 firmware - fully hardware-compatible since the SoC/flash match.
   Back up box2's partitions first (TFTP dump via the pushed busybox).
 
+**Implemented** in `src/zlts20/reflash.py` + the Firmware page (guarded cross-flash
+card). It writes only the OS/shell partitions (`imagefs`, `rootfs`, matched by
+name), and NEVER the bootloader (`zloader`/`uboot`), NV (`nvrofs`) or `userdata`,
+so box2 keeps its own IMEI/calibration and gains box1's telnetd + rc.sshd +
+TZ_CMD_SECURE_LOGIN handler. Owner-driven, no auto-run: a write refuses unless a
+full backup exists, `verify_identity` confirms the SoC fingerprint and byte-for-
+byte MTD layout match, and the operator types back the exact confirm token. The
+write runs over a telnet root shell only (its marker-wait blocks for the whole
+flash; no SSH/ADB channel to drop mid-write), erasing then streaming each image
+with the unit's own `flashcp`/`nandwrite`, then reads it back to verify.
+
 ## Getting a shell per box, and the NATIVE bootstrap (no upload)
 
 | | box1 (RR21S) | box2 (DEMO/Transsion) |
