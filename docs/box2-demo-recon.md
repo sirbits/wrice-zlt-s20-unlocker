@@ -155,7 +155,39 @@ present in box2's SPA.
 `/bin/auto_upgrade`, `/bin/tz_upgrade_client`, `/sbin/auto_upgrade_check.sh`.
 `/dropbear` at `/`. No `/usr/sbin/telnetd`, no `/etc/rc.d/rc.sshd`, no adbd.
 
-## 9. Login / CSRF recap (both boxes)
+## 9. AT over USB: the shell trigger on box2
+
+box2's AT channel works over the vendor interfaces once they are on WinUSB
+(`zte-winusb` package, MI_02/MI_04/MI_05). usbser COM ports for those
+interfaces open but never answer; MI_04 (`0x04` out, `0x84` in) and MI_05
+(`0x05`/`0x85`) both speak AT, `\r` terminated, drain until 400 ms idle.
+
+- `AT` OK, `AT+CGMM` `S20-V3T-B-P24U02-20210326`, `AT+CGMR`
+  `CPE_S20_new_RR_B-P24U02`, `AT+CGSN` `860491052835626`.
+- The only vendor-specific command in this build is `AT+ZTELNET`. Set form is
+  supported (`AT+ZTELNET=1` -> `+ZTELNET: 1`, OK, also `=1,1`), query `=?` is
+  not. Everything else probed returns `+CME ERROR: 6003` (unsupported):
+  ZSEC/ZADB/ZADBD/ZSSH/ZSSHD/ZDROPBEAR/ZDEBUG/ZSHELL/ZSH/SHELL/ZCMD/ZEXEC/
+  ZCDRUN/ZUSBMODE/ZOPRT/ZPORT/ZUSB/ZHELP/ZVER/ZPAS/ZDBG/ZNV, plus `ATI` and
+  `AT+CLAC`. There is no AT command that runs a command or starts dropbear
+  directly.
+- `AT+ZTELNET=1` is the shell trigger: the AP starts
+  `/tmp/busybox telnetd -l /bin/sh` (pid visible in `ps`), listening on :23
+  with no login prompt. That is a root busybox ash shell
+  (`uid=0(admin) gid=0(root)`). The flag survives a USB re-enumeration, so the
+  listener comes back after a replug without re-sending the AT command.
+- From that root shell the native binary starts as documented in section 8:
+  `/dropbear -p 22 -r /etc/dropbear/dropbear_rsa_host_key -P /tmp/dropbear.pid`
+  returns 0 and the port answers `SSH-2.0-dropbear_2016.74`. The host keys are
+  already on disk in `/etc/dropbear` (`dropbear_rsa_host_key`,
+  `dropbear_dss_host_key`), so no key generation is needed. Login is still the
+  box's `/etc/passwd` root entry, so SSH is reachable but needs that password.
+- This route is independent of `TZ_CMD_SECURE_LOGIN` (unimplemented here) and
+  of login: no web credentials, no CSRF token, no goform. It also explains why
+  the stripped `/usr/sbin/telnetd` does not matter: the AT path uses the copy
+  in `/tmp/busybox`.
+
+## 10. Login / CSRF recap (both boxes)
 
 `POST /reqproc/proc_post goformId=LOGIN`, `username=Base64(account)`,
 `password=Base64(sha256hex(nonce+pw))`, `result:"0"` = success. box1 nonce via
