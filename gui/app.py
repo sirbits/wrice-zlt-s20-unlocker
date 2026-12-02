@@ -254,6 +254,15 @@ class Api:
                 ),
             }
 
+    def get_creds(self) -> dict:
+        """What the login box should prefill: the last username entered and
+        whether a password is remembered, so the user need not retype it. The
+        password itself is never handed back to the UI."""
+        return {"username": self._user or "admin",
+                "has_password": bool(self._pw),
+                "authed": bool(self._client and self._client.logged_in),
+                "locked": self._locked}
+
     def reset_lockout(self) -> dict:
         """Clear the router's web-login lockout from the login box.
 
@@ -289,12 +298,12 @@ class Api:
                 if web.password_encode is not None:
                     self._encode = bool(web.password_encode)
 
-                if not c.logged_in and not self._locked:
-                    if self._pw:
-                        self._try_login(c, self._pw, self._user)
-                    elif not self._tried_default:
-                        self._tried_default = True
-                        self._try_login(c, "admin", "admin")
+                # No silent default login: the user signs in themselves through
+                # the login box, so operations are gated on a login they chose.
+                # A remembered password (self._pw, from the last sign-in) is
+                # reused so they do not retype it on every snapshot.
+                if not c.logged_in and not self._locked and self._pw:
+                    self._try_login(c, self._pw, self._user)
 
                 info = devices.identify(c, web)
                 ti = devices.true_identity(info)
