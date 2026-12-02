@@ -22,3 +22,6 @@ AmtTool/
 gui/push-files/*
 !gui/push-files/README.md
 gui/.cache/
+
+# device keys (never commit)
+keys/
