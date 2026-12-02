@@ -331,10 +331,21 @@ class ZltClient:
             self._logged_in = True
             self.token = None  # force a fresh token for the next write
             return
+        # result "3" means "locked out" on retail firmware but "wrong password"
+        # on the Demo-Webs build, so don't assume: read the lock counter and let
+        # it decide. Only a running login_lock_time is a real lockout.
         if result in ("3", "lock", "locked"):
-            raise LockoutError(
-                "login locked out (too many attempts; wait or power-cycle)"
-            )
+            locked = result in ("lock", "locked")
+            try:
+                lk = parse_lockout(self.get("psw_fail_num_str", "login_lock_time"))
+                locked = lk["locked"]
+            except Exception:  # noqa: BLE001 - counter unreadable; fall back
+                pass
+            if locked:
+                raise LockoutError(
+                    "login locked out (too many attempts; wait or power-cycle)"
+                )
+            raise LoginError(f"login failed: wrong password (result={result!r})")
         raise LoginError(f"login failed: result={result!r} ({data})")
 
     def login_auto(
