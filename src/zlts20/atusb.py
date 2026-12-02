@@ -115,12 +115,18 @@ def channels(port: Optional[str] = None) -> List[Dict]:
                         "name": r["name"], "instance": r["instance"],
                         "mi": r["mi"], "pid": r["pid"], "class": r["class"]})
         names = {r["mi"]: r["name"] for r in rows if r["mi"]}
+    # The enum keeps instances of devices that have since been unplugged; the
+    # PnP query only lists what is here now, so its instance tails are the test.
+    present = {(r["mi"], r["instance"].rsplit("\\", 1)[-1].lower())
+               for r in rows if r.get("instance")}
     for row in _winusb_paths():
-        mi = row["mi"]
+        mi, inst = row["mi"], row.get("instance", "")
         out.append({"path": row["path"], "kind": "winusb",
-                    "name": names.get(mi, ""), "instance": "", "mi": mi,
-                    "pid": _pid_from_path(row["path"]), "class": "USBDevice"})
-    out.sort(key=lambda c: 0 if "at" in (c.get("name") or "").lower() else 1)
+                    "name": names.get(mi, ""), "instance": inst, "mi": mi,
+                    "pid": _pid_from_path(row["path"]), "class": "USBDevice",
+                    "present": (mi, inst) in present})
+    out.sort(key=lambda c: (not c.get("present", True),
+                            0 if "at" in (c.get("name") or "").lower() else 1))
     return out
 
 
@@ -408,16 +414,7 @@ def start_shell(host: Optional[str] = None, *, port: Optional[str] = None,
 
 if os.name == "nt":
     _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    _setupapi = ctypes.WinDLL("setupapi", use_last_error=True)
     _winusb_dll = ctypes.WinDLL("winusb", use_last_error=True)
-
-    class _GUID(ctypes.Structure):
-        _fields_ = [("Data1", ctypes.c_ulong), ("Data2", ctypes.c_ushort),
-                    ("Data3", ctypes.c_ushort), ("Data4", ctypes.c_ubyte * 8)]
-
-    class _SP_IFACE_DATA(ctypes.Structure):
-        _fields_ = [("cbSize", ctypes.c_ulong), ("InterfaceClassGuid", _GUID),
-                    ("Flags", ctypes.c_ulong), ("Reserved", ctypes.c_void_p)]
 
     class _USB_IFACE_DESC(ctypes.Structure):
         _fields_ = [("bLength", ctypes.c_ubyte), ("bDescriptorType", ctypes.c_ubyte),
@@ -439,16 +436,6 @@ if os.name == "nt":
                                  ctypes.c_void_p, wt.DWORD, wt.DWORD,
                                  ctypes.c_void_p]
     _k32.CloseHandle.argtypes = [ctypes.c_void_p]
-    _setupapi.SetupDiGetClassDevsW.restype = ctypes.c_void_p
-    _setupapi.SetupDiGetClassDevsW.argtypes = [
-        ctypes.POINTER(_GUID), ctypes.c_wchar_p, ctypes.POINTER(_GUID), wt.DWORD]
-    _setupapi.SetupDiEnumDeviceInterfaces.argtypes = [
-        ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(_GUID), wt.DWORD,
-        ctypes.POINTER(_SP_IFACE_DATA)]
-    _setupapi.SetupDiGetDeviceInterfaceDetailW.argtypes = [
-        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, wt.DWORD,
-        ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
-    _setupapi.SetupDiDestroyDeviceInfoList.argtypes = [ctypes.c_void_p]
     _winusb_dll.WinUsb_Initialize.argtypes = [ctypes.c_void_p,
                                               ctypes.POINTER(ctypes.c_void_p)]
     _winusb_dll.WinUsb_QueryInterfaceSettings.argtypes = [
@@ -487,10 +474,6 @@ if os.name == "nt":
     _FILE_FLAG_OVERLAPPED = 0x40000000
     _USBD_PIPE_BULK = 2
     _PIPE_TRANSFER_TIMEOUT = 0x03
-    _DIGCF_PRESENT, _DIGCF_DEVICEINTERFACE = 0x02, 0x10
-    _GUID_USB_DEVICE = _GUID(
-        0xA5DCBF10, 0x6530, 0x11D2,
-        (ctypes.c_ubyte * 8)(0x90, 0x1F, 0x00, 0xC0, 0x4F, 0xB9, 0x51, 0xED))
 
     def _winusb_paths() -> List[Dict]:
         """WinUSB device-interface paths for this PC's ZTE interfaces.
@@ -499,8 +482,8 @@ if os.name == "nt":
         hub's class GUID does not reach them. The GUIDs are read per device from
         the enum key (as the INF registered them, whichever INF bound the node),
         and the path is built the way Windows does: hardware id # instance #
-        {guid}. A path for a node that is no longer present simply fails to open
-        and is skipped.
+        {guid}. The enum keeps instances of devices that have gone, so each row
+        carries its instance for the caller to rank against what is present now.
         """
         import winreg
 
@@ -541,7 +524,7 @@ if os.name == "nt":
                         j += 1
                         guid = _iface_guid(sub, inst)
                         if guid:
-                            out.append({"mi": mi,
+                            out.append({"mi": mi, "instance": inst.lower(),
                                         "path": "\\\\?\\usb#%s#%s#{%s}"
                                                 % (low, inst.lower(), guid)})
         return out
