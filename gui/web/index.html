@@ -204,37 +204,39 @@
   .login h3{margin:0; font:800 13px/1.1 var(--sans); color:var(--ink)}
   .login p{margin:0; font:500 10px/1.4 var(--sans); color:var(--muted)}
   .login .f{display:flex; gap:6px}
-  .login input{
-    flex:1; min-width:0; height:30px; padding:0 9px;
+  /* every control shares one box model, so heights line up exactly */
+  .login input, .login select{
+    box-sizing:border-box; width:100%; height:34px; padding:0 11px; margin:0;
     border:1px solid var(--line2); border-radius:var(--rad-in);
-    background:#fff; color:var(--ink);
-    font:600 12px/1 var(--sans); -webkit-user-select:text; user-select:text;
+    background:#fff; color:var(--ink); appearance:none; -webkit-appearance:none;
+    font:600 12.5px/1 var(--sans); -webkit-user-select:text; user-select:text;
     box-shadow:inset 0 1px 2px rgba(46,60,84,.06);
   }
-  :root[data-theme="dark"] .login input{background:rgba(20,24,30,.75)}
-  .login input:focus{outline:none; border-color:var(--accent);
+  .login select{cursor:pointer; padding-right:26px;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239a8f84' stroke-width='2.4'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat:no-repeat; background-position:right 9px center}
+  :root[data-theme="dark"] .login input,
+  :root[data-theme="dark"] .login select{background-color:rgba(20,24,30,.75)}
+  .login input:focus, .login select:focus{outline:none; border-color:var(--accent);
     box-shadow:inset 0 1px 2px rgba(46,60,84,.06),0 0 0 3px rgba(193,95,60,.18)}
   /* stacked field: a small caps label above a full-width control */
-  .login .f.stk{flex-direction:column; align-items:stretch; gap:3px}
-  .login .lbl{font:700 9px/1 var(--sans); letter-spacing:.5px;
+  .login .f.stk{flex-direction:column; align-items:stretch; gap:4px}
+  .login .lbl{font:700 8.5px/1 var(--sans); letter-spacing:.6px;
     text-transform:uppercase; color:var(--muted)}
-  .login select{width:100%; height:30px; padding:0 8px;
-    border:1px solid var(--line2); border-radius:var(--rad-in);
-    background:#fff; color:var(--ink); font:600 12px/1 var(--sans); cursor:pointer}
-  :root[data-theme="dark"] .login select{background:rgba(20,24,30,.75)}
   /* password field with an eye toggle tucked on the right */
-  .login .pwwrap{position:relative; display:flex}
-  .login .pwwrap input{flex:1; padding-right:34px}
-  .login .eye{position:absolute; right:3px; top:50%; transform:translateY(-50%);
-    width:27px; height:27px; display:flex; align-items:center; justify-content:center;
+  .login .pwwrap{position:relative}
+  .login .pwwrap input{padding-right:40px}
+  .login .eye{position:absolute; right:4px; top:4px; bottom:4px;
+    width:28px; display:flex; align-items:center; justify-content:center;
     border:none; border-radius:var(--rad-in);
     background:transparent; color:var(--muted); cursor:pointer; padding:0}
   .login .eye svg{width:15px; height:15px}
   .login .eye:hover,.login .eye.on{color:var(--accent2)}
   .login .go{
-    flex:none; height:30px; padding:0 13px; border:none; border-radius:var(--rad-in);
+    box-sizing:border-box; width:100%; height:36px; margin-top:2px;
+    padding:0 13px; border:none; border-radius:var(--rad-in);
     background:linear-gradient(160deg,var(--accent),var(--accent2)); color:#fff;
-    cursor:pointer; font:700 11px/1 var(--sans);
+    cursor:pointer; font:700 12px/1 var(--sans);
     box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 4px 12px rgba(193,95,60,.26);
   }
   .login .go:hover{filter:brightness(1.06)}
