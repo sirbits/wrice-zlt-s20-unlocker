@@ -45,25 +45,19 @@ unit actually reports, not assumption. Companion docs: `device-variants.md`
   ```
 - `/sbin/start_telnetd.sh` runs `/usr/sbin/telnetd -p 4719` iff
   `nv telnetd_enable == y`, and on box2 as shipped `/usr/sbin/telnetd` was ABSENT.
-- Both paths the firmware calls were missing, and the fix needs no upload: the
-  jffs2 rootfs is mounted `ro` at boot but is writable after
-  `mount -o remount,rw /` (rc=0, verified). Two tiny shell scripts restore the
-  vendor paths, both exec'ing the `/dropbear` that already ships in this rootfs:
-  - `/etc/rc.d/rc.sshd` = `#!/bin/sh` + `/dropbear -p 22`; with
-    `nv set dropbear_enable=y` + `nv save`, `/etc/rc` starts it on every boot.
-  - `/usr/sbin/telnetd` = `#!/bin/sh` + `exec /dropbear -p 22`. This is the path
-    `/sbin/start_telnetd.sh` uses (`telnetd_enable` is already `y`) and the exact
-    path the AT handler runs (section 9), so the boot script and the AT command
-    now both bring up SSH instead of a dead `telnetd`.
-- Verified live: `/usr/sbin/telnetd -p 4719` and `/etc/rc.d/rc.sshd` each start
-  `/dropbear -p 22` (port answers `SSH-2.0-dropbear_2016.74`); `killall dropbear`
-  then re-running the script brings it back. Neither depends on `/tmp`, on
-  busybox, or on the injection.
-- Login without a password: `/etc/passwd` `admin` has home `/`, so
-  `/.ssh/authorized_keys` (700/600) holds one rsa key and gives passwordless
-  `uid=0(admin)` over SSH. dropbear 2016.74 needs legacy flags (`ssh-rsa`
-  host/pubkey, `diffie-hellman-group14-sha1`). Plaintext password is unknown
-  (`/etc/shadow` is DES crypt).
+- Both paths the firmware calls are missing: `/etc/rc.d/rc.sshd` is absent from
+  `/etc/rc.d`, and `/usr/sbin/telnetd` (`/sbin/start_telnetd.sh` runs it iff
+  `telnetd_enable=y`) does not exist. The jffs2 rootfs does remount rw, so a hand
+  can write them - that was tried and it works - but it is a manual box edit that
+  needs a shell first, which is the opposite of the goal: a stock unit has to be
+  reachable by the software alone.
+- Those edits were REVERTED. Nothing written by hand is left on the box: no
+  `/etc/rc.d/rc.sshd`, no `/usr/sbin/telnetd`, no `/.ssh`, `dropbear_enable=n`,
+  `telnetd_enable=n`, rootfs remounted `ro`.
+- Consequence, stated plainly: this image has no vendor daemon to start and no
+  goform switch, so a stock box2 offers no clean shell path. That is a property
+  of the DEMO image, not of the tooling: box1 (retail) has both, and the app
+  drives those (section 9).
 
 ## 3. dropbear on box2
 
@@ -72,11 +66,12 @@ unit actually reports, not assumption. Companion docs: `device-variants.md`
 - It is NOT the uploaded busybox; it is box2's own native binary. Starting SSH
   needs no upload: `/dropbear -p 8357` from any shell. It was observed running as
   `/dropbear -p 8357 -r /tmp/dbkey` (started by the injection session).
-- Persistence is now in place without any upload: `/etc/rc.d/rc.sshd` and
-  `/usr/sbin/telnetd` (both scripts written on the remounted rootfs) start it at
-  boot and on `AT+ZTELNET` respectively (section 2). The old injection session
-  started it as `/dropbear -p 8357 -r /tmp/dbkey`, which died with `/tmp`; the
-  current one is `/dropbear -p 22` with the host keys already in `/etc/dropbear`.
+- Starting it needs one code execution, and this build gives none on its own.
+  `zlts20.onbox.start_dropbear` runs the binary the firmware ships (`/dropbear
+  -p 22`, host keys already in `/etc/dropbear`) over whatever root shell the
+  tooling obtained; it writes nothing to flash, so the daemon dies with the
+  reboot. The injection session's `/dropbear -p 8357 -r /tmp/dbkey` died with
+  `/tmp` instead.
 
 ## 4. Filesystem / mount facts
 
@@ -166,8 +161,8 @@ present in box2's SPA.
 `/sbin/zte_cpe` (675536 B, core daemon); `/bin/zte_volte_main` (746408);
 `/bin/zte_amt`, `/bin/zte_bip`, `/bin/zte_pcs`, `/bin/zte_log_agent`;
 `/bin/auto_upgrade`, `/bin/tz_upgrade_client`, `/sbin/auto_upgrade_check.sh`.
-`/dropbear` at `/`. No `/usr/sbin/telnetd`, no `/etc/rc.d/rc.sshd`, no adbd as
-shipped; both of those paths are now small scripts we wrote (section 2).
+`/dropbear` at `/`. No `/usr/sbin/telnetd`, no `/etc/rc.d/rc.sshd`, no adbd. None
+of them is added by hand any more (section 2).
 
 ## 9. AT over USB: the shell trigger on box2
 
@@ -196,10 +191,13 @@ interfaces open but never answer; MI_04 (`0x04` out, `0x84` in) and MI_05
   that exact argv, while `PATH=/sbin:/usr/sbin:/bin:/usr/bin` has no `/tmp`, so
   nothing on the box resolves a bare `busybox` to it). `/tmp` is tmpfs, so it
   dies on reboot and no vendor path restarts it.
-- With `/usr/sbin/telnetd` now exec'ing `/dropbear` (section 2), `AT+ZTELNET=1`
-  starts SSH instead of nothing. A live re-test over USB was not possible here:
-  the desktop app (`gui/app.py`) held MI_04/MI_05 and every `claim_interface`
-  returned `Access denied`.
+- The app now drives this itself, over the interfaces it finds: `zlts20.atusb`
+  enumerates the ZTE USB interfaces that have a COM port on this PC, proves each
+  one with `AT`, sends `ZTELNET`, and accepts the result only if a port actually
+  opens. `zlts20 at`, `zlts20 at --send`, `zlts20 at --start-shell` and
+  `zlts20 discover --enter` (which falls back to AT after the goform path) all
+  use it. On box2 it correctly ends with "AT answered but no shell port opened",
+  because this build has no `/usr/sbin/telnetd` to run.
 - From that root shell the native binary starts as documented in section 8:
   `/dropbear -p 22 -r /etc/dropbear/dropbear_rsa_host_key -P /tmp/dropbear.pid`
   returns 0 and the port answers `SSH-2.0-dropbear_2016.74`. The host keys are

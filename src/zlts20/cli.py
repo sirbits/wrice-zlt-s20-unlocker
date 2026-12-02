@@ -134,6 +134,8 @@ def cmd_onbox(args) -> int:
             print(json.dumps(onbox.daemons(sh), indent=2))
         elif args.onbox_cmd == "enable-telnet":
             print(json.dumps(onbox.enable_telnet(sh, port=args.port), indent=2))
+        elif args.onbox_cmd == "start-dropbear":
+            print(json.dumps(onbox.start_dropbear(sh, port=args.port), indent=2))
         elif args.onbox_cmd == "point-acs":
             res = onbox.point_acs(sh, args.url, cr_user=args.cr_user,
                                   cr_pass=args.cr_pass, interval=args.interval,
@@ -146,6 +148,39 @@ def cmd_onbox(args) -> int:
             print("unknown onbox command", file=sys.stderr); return 1
     finally:
         sh.close()
+    return 0
+
+
+def cmd_at(args) -> int:
+    """AT over the unit's own USB interfaces: the no-injection shell trigger.
+
+    No argument (or --list) prints the AT channels this PC has for a ZTE unit
+    and what each answers, so the operator sees the real state before anything
+    is sent. --send runs one command. --start-shell asks the firmware's own
+    handler to start its shell daemon and waits for the port; nothing is
+    uploaded, no reboot, no web login.
+    """
+    from . import atusb
+
+    if getattr(args, "start_shell", False):
+        res = atusb.start_shell(args.host, port=args.port, source_ip=args.source)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+    chans = atusb.channels(args.port)
+    if not chans:
+        print(json.dumps({"ok": False, "channels": [],
+                          "error": "no ZTE USB interface on this PC has a COM port "
+                                   "(install the zte-usbser driver, or pass --port)"},
+                         indent=2))
+        return 1
+    if getattr(args, "send", ""):
+        target = chans[0]
+        print(json.dumps({"ok": True, "port": target["path"],
+                          "command": args.send,
+                          "reply": atusb.send(target, args.send)}, indent=2))
+        return 0
+    print(json.dumps({"ok": True, "channels": chans,
+                      "identified": [atusb.identify(c) for c in chans]}, indent=2))
     return 0
 
 
@@ -168,7 +203,8 @@ def cmd_discover(args) -> int:
     if getattr(args, "enter", False) or getattr(args, "unlock", False):
         sh, transport, login, meta = disc.ensure_shell(
             target, password=args.password or os.environ.get("ZLT_PASSWORD"),
-            source_ip=source, link=link)
+            source_ip=source, link=link,
+            allow_at=not getattr(args, "no_at", False))
         out = {"host": meta["host"], "transport": transport, "login": login,
                "bootstrapped": meta["bootstrapped"], "steps": meta["steps"]}
         try:
@@ -281,6 +317,15 @@ def build_parser() -> argparse.ArgumentParser:
     am.add_argument("--anon", action="store_true", help="skip login")
     am.set_defaults(func=cmd_amt)
 
+    atp = sub.add_parser("at", help="AT over the unit's USB interfaces (no injection)")
+    atp.add_argument("--port", default=None, help="COM port to use instead of discovery")
+    atp.add_argument("--send", default="", help="one AT command to send and print")
+    atp.add_argument("--start-shell", action="store_true",
+                     help="ask the firmware's AT handler to start its shell daemon")
+    atp.add_argument("--host", default=None, help="unit IP to watch for the daemon port")
+    atp.add_argument("--source", default=None, help="bind probes to this local IP")
+    atp.set_defaults(func=cmd_at)
+
     up = sub.add_parser("usb", help="USB detection path (serial ports, ZTE, AT id)")
     up.add_argument("--port", default=None, help="serial port to AT-identify")
     up.set_defaults(func=cmd_usb)
@@ -315,6 +360,8 @@ def build_parser() -> argparse.ArgumentParser:
     osub.add_parser("daemons", help="which shell/mgmt daemons are running")
     oet = osub.add_parser("enable-telnet", help="start stock telnetd (4719), no injection/reboot")
     oet.add_argument("--port", type=int, default=4719)
+    odb = osub.add_parser("start-dropbear", help="run the dropbear this build ships (no upload)")
+    odb.add_argument("--port", type=int, default=22)
     op = osub.add_parser("point-acs", help="point this unit's CWMP client at our ACS (nv set)")
     op.add_argument("--url", required=True, help="http://<PC-LAN-IP>:8720/cwmp")
     op.add_argument("--cr-user", default="zlts20")
@@ -332,6 +379,8 @@ def build_parser() -> argparse.ArgumentParser:
     di.add_argument("--link", default="any", choices=["any", "wifi", "lan", "usb"],
                     help="narrow to one link (default: every local link)")
     di.add_argument("--enter", action="store_true", help="get a root shell by any means (may reboot once)")
+    di.add_argument("--no-at", action="store_true",
+                    help="don't fall back to the unit's AT handler over USB")
     di.add_argument("--unlock", action="store_true", help="enter, then clear discovered lock flags")
     di.set_defaults(func=cmd_discover)
 

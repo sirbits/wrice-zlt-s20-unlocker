@@ -169,6 +169,53 @@ def enable_telnet(sh, port: int = 4719) -> Dict:
     return {"port": port, "telnetd_pids": pids, "running": bool(pids)}
 
 
+# -- start the daemon the unit already ships ------------------------------
+
+# Every name this family has been seen to use. Nothing is assumed: the first
+# one that is executable wins, otherwise PATH is asked.
+DROPBEAR_BINS = ("/dropbear", "/usr/sbin/dropbear", "/sbin/dropbear",
+                 "/usr/bin/dropbear", "/bin/dropbear")
+
+
+def find_dropbear(sh) -> str:
+    """Absolute path of the dropbear this build ships, or "" if it has none."""
+    for p in DROPBEAR_BINS:
+        if "YES" in _cap(sh, "test -x %s && echo YES" % p, settle=0.5):
+            return p
+    found = _cap(sh, "command -v dropbear 2>/dev/null", settle=0.6).strip()
+    line = found.splitlines()[-1].strip() if found else ""
+    return line if line.startswith("/") else ""
+
+
+def start_dropbear(sh, port: int = 22) -> Dict:
+    """Run the dropbear the unit already has, from an existing root shell.
+
+    No upload, no flash write, no init edit: the binary is the one in the
+    firmware and the process lives until reboot. That is what the shell the app
+    reports is worth keeping - a real root login on a transport that survives
+    the session, without a busybox push.
+
+    Host keys come from dropbear's own default (/etc/dropbear); a build that
+    ships none generates them on first run, which is harmless and local.
+    """
+    out: Dict = {"ok": False, "path": "", "port": port, "pids": [], "error": ""}
+    running = daemons(sh)["dropbear"]["pids"]
+    if running:
+        out.update({"ok": True, "already": True, "pids": running})
+        return out
+    path = find_dropbear(sh)
+    if not path:
+        out["error"] = ("this build ships no dropbear (probed %s)"
+                        % ", ".join(DROPBEAR_BINS))
+        return out
+    _cap(sh, "%s -p %d >/dev/null 2>&1 &" % (path, port), settle=1.5)
+    pids = daemons(sh)["dropbear"]["pids"]
+    out.update({"ok": bool(pids), "path": path, "pids": pids})
+    if not pids:
+        out["error"] = "dropbear exited at once (missing host key or port in use)"
+    return out
+
+
 # -- file pull (bundled-busybox httpd) -------------------------------------
 
 def clear_login_lockout(sh, *, device_host: str = "", source_ip: str = "",

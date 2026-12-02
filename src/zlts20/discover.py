@@ -726,8 +726,15 @@ def native_access(host: Optional[str] = None, *, password: Optional[str] = None,
 
 def ensure_shell(host: Optional[str] = None, *, password: Optional[str] = None,
                  source_ip: Optional[str] = None, allow_bootstrap: bool = True,
-                 wait: float = 150.0, link: Optional[str] = None):
-    """A root shell by any means: existing transport first, native bootstrap second.
+                 allow_at: bool = True, wait: float = 150.0,
+                 link: Optional[str] = None):
+    """A root shell by any means, without injection and without uploading.
+
+    Order: a transport the unit already serves, then the firmware's own daemon
+    switch (web goform + one reboot), then the firmware's own AT handler over
+    USB (live, no reboot). Every step runs on the unit's own binaries; nothing
+    is pushed and no init script is edited, so a unit left as it was found is
+    the normal outcome.
 
     Returns (shell, transport, login, meta) where meta carries host,
     bootstrapped and the steps taken. Raises RuntimeError if neither works.
@@ -749,8 +756,33 @@ def ensure_shell(host: Optional[str] = None, *, password: Optional[str] = None,
         raise RuntimeError("; ".join(steps))
     res = native_access(h, password=password, source_ip=source_ip, wait=wait)
     steps += res.get("steps", [])
-    if not res.get("ok"):
-        raise RuntimeError(res.get("error") or "native access bootstrap failed")
-    sh, transport, login = open_shell(res["host"], source_ip=source_ip, timeout=10.0)
-    return sh, transport, login, {"host": res["host"], "bootstrapped": True,
-                                  "steps": steps}
+    if res.get("ok"):
+        sh, transport, login = open_shell(res["host"], source_ip=source_ip,
+                                          timeout=10.0)
+        return sh, transport, login, {"host": res["host"], "bootstrapped": True,
+                                      "transport": res.get("transport", ""),
+                                      "steps": steps}
+
+    # The web backend refused the daemon switch (stripped builds have no
+    # handler at all). The same firmware may still answer AT on its USB
+    # interfaces and start its own daemon there, live and with no reboot.
+    at_err = ""
+    if allow_at:
+        try:
+            from . import atusb
+            at = atusb.start_shell(h, source_ip=source_ip)
+            steps.append("at %s: %s" % (at.get("command") or "probe",
+                                        "port %s" % at["port"] if at.get("ok")
+                                        else (at.get("error") or "no port")))
+            if at.get("ok"):
+                sh, transport, login = open_shell(h, source_ip=source_ip,
+                                                  timeout=10.0)
+                return sh, transport, login, {"host": h, "bootstrapped": True,
+                                              "transport": transport,
+                                              "steps": steps}
+        except Exception as e:  # noqa: BLE001 - AT is a fallback, never fatal
+            at_err = "at: %s" % e
+            steps.append(at_err)
+    raise RuntimeError("; ".join(x for x in [res.get("error") or
+                                            "native access bootstrap failed",
+                                            at_err] if x))

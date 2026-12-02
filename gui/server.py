@@ -2663,7 +2663,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _shell_enter(self, b=None):
         """Any-means root shell: an existing daemon first, else enable a native
-        one and reboot. Nothing is uploaded (see zlts20/discover.py)."""
+        one and reboot, else ask the firmware's own AT handler over USB. Nothing
+        is uploaded and no box file is written (see zlts20/discover.py)."""
         from zlts20 import discover as disc
         with self.state.lock:
             self._shell_close_locked()
