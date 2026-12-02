@@ -274,10 +274,31 @@ class ZltClient:
         return self.token
 
     def get_random_login(self) -> str:
-        """Fetch the single-use random_login nonce for password hashing."""
+        """Fetch the single-use random_login nonce for password hashing.
+
+        Two families serve it two ways, so try both (discovered, not assumed):
+          * box1 (retail Demo-Webs): the ``get_random_login`` proc_get **cmd**.
+          * box2 (new_RR_B / LOGIN_SECURITY_SUPPORT Vue SPA): that cmd is empty;
+            the nonce comes from the ``GET_RANDOM_LOGIN`` **goform** (a POST).
+        Which source answered also tells us the CSRFToken scheme on writes
+        (see ``_nonce_via_goform`` -> ``secure_token`` in :meth:`login`), so the
+        two are detected together instead of guessed from one.
+        """
+        self._nonce_via_goform = False
         rnd = self.get("get_random_login")
+        if rnd:
+            return str(rnd)
+        # Fallback: the SPA's GET_RANDOM_LOGIN goform (box2). No CSRFToken yet.
+        r = self.session.post(
+            f"{self.base}/reqproc/proc_post",
+            data={"isTest": "false", "goformId": "GET_RANDOM_LOGIN"},
+            timeout=self.timeout,
+        )
+        r.raise_for_status()
+        rnd = _parse_json(r).get("random_login", "")
         if not rnd:
-            raise ApiError("get_random_login returned empty")
+            raise ApiError("get_random_login returned empty (cmd and goform)")
+        self._nonce_via_goform = True
         return str(rnd)
 
     def login(
@@ -296,32 +317,39 @@ class ZltClient:
         (MAX_LOGIN_COUNT=5) and :class:`LoginError` on bad credentials.
         """
         self.refresh_token()
-        # Discover the login scheme instead of assuming one. Older firmware
-        # serves a per-login random_login nonce; newer firmware
-        # (LOGIN_SECURITY_SUPPORT) serves none and hashes the CSRFToken on
-        # writes. Both reduce to Base64(sha256(random_login + password)) - with
-        # an empty nonce that is Base64(sha256(password)), which is exactly what
-        # the newer build expects, so one path covers both.
-        try:
-            random_login = self.get_random_login()
-        except ApiError:
-            random_login = ""
-        self.secure_token = (random_login == "")
+        # Discover the login scheme instead of assuming one. Both families hash
+        # Base64(sha256(random_login + password)) with username=Base64(username),
+        # but they differ in TWO linked ways, both keyed off the nonce source:
+        #   * box1 serves the nonce via the get_random_login proc_get cmd and
+        #     sends the CSRFToken raw on writes.
+        #   * box2 (LOGIN_SECURITY_SUPPORT) serves it via the GET_RANDOM_LOGIN
+        #     goform and sha256-wraps the CSRFToken on writes.
+        # So which source answered sets secure_token for later writes. The nonce
+        # is essential: box2 hashing without it yields result "3" (the firmware
+        # also reports a misleading "1" for a malformed LOGIN, never counting a
+        # real fail), so an empty nonce is a hard error, not a silent fallback.
+        self._nonce_via_goform = False
+        random_login = self.get_random_login()
+        self.secure_token = self._nonce_via_goform
         if encode:
             enc_pw = _b64(_sha256_hex(random_login + password))
         else:
             enc_pw = _b64(password)
 
+        # Pre-login the token is empty; the SPA sends NO CSRFToken field then
+        # (its interceptor adds it only once a token exists). Match that - an
+        # empty string is accepted too, but omitting it is what the UI does.
+        body = {
+            "isTest": "false",
+            "goformId": "LOGIN",
+            "username": _b64(username),
+            "password": enc_pw,
+        }
+        csrf = self._csrf()
+        if csrf:
+            body["CSRFToken"] = csrf
         r = self.session.post(
-            f"{self.base}/reqproc/proc_post",
-            data={
-                "isTest": "false",
-                "goformId": "LOGIN",
-                "username": _b64(username),
-                "password": enc_pw,
-                "CSRFToken": self._csrf(),
-            },
-            timeout=self.timeout,
+            f"{self.base}/reqproc/proc_post", data=body, timeout=self.timeout,
         )
         r.raise_for_status()
         data = _parse_json(r)
@@ -329,7 +357,12 @@ class ZltClient:
 
         if result == "0":
             self._logged_in = True
-            self.token = None  # force a fresh token for the next write
+            # box2 (goform family) returns the write token as the LOGIN
+            # response's `cookie`; its get_token cmd stays empty, so writes use
+            # CSRFToken=sha256(cookie). box1 instead refreshes get_token, so
+            # drop to None there and let the next write fetch it.
+            cookie = str(data.get("cookie", "") or "")
+            self.token = cookie if (self.secure_token and cookie) else None
             return
         # result "3" means "locked out" on retail firmware but "wrong password"
         # on the Demo-Webs build, so don't assume: read the lock counter and let

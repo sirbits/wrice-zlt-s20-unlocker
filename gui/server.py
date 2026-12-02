@@ -423,12 +423,22 @@ padding-bottom:11px;margin-bottom:15px;border-bottom:1px solid var(--line)}
 
 # Per-view persistence: each page is its own full navigation, so without this a
 # view's inputs/selections (and a few fetched result panels tagged data-keep)
-# clear on return. Saved per pathname in localStorage; passwords are excluded.
+# clear on return. This is session-only navigation history: it lives in
+# sessionStorage, so it is gone when the app/console is reopened, and it is
+# keyed by device and dropped on a device switch so one box never shows
+# another's readings. Passwords are excluded.
 _PERSIST = r"""<script>
 (function(){
- var K='wrice:'+(window.__DEV__||'')+':'+location.pathname+':',S;
- try{S=window.localStorage;}catch(e){return;}
+ var DEV=(window.__DEV__||'');
+ var K='wrice:'+DEV+':'+location.pathname+':',S;
+ try{S=window.sessionStorage;}catch(e){return;}
  if(!S)return;
+ // Drop any other device's saved state the moment we render under this one.
+ try{var cur=S.getItem('wrice:dev');
+   if(cur!==DEV){for(var i=S.length-1;i>=0;i--){var k=S.key(i);
+     if(k&&k.indexOf('wrice:')===0&&k!=='wrice:dev')S.removeItem(k);}
+   S.setItem('wrice:dev',DEV);}
+ }catch(e){}
  function each(fn){try{document.querySelectorAll('[id]').forEach(fn);}catch(e){}}
  function save(){each(function(el){
    if(el.id==='devsel')return;      // the switcher always reflects the server

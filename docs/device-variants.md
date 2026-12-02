@@ -210,6 +210,34 @@ immediately, no reboot, no upload. So the native path is: get any shell (telnet
 `static/{css,img,js}` - a real Vue SPA (`app.js` 742 KB, chunked). GET API is
 `/reqproc/proc_get` (adds `isTest:false`); writes add `CSRFToken=sha256(token)`.
 
+### Login - exact recipe and why box2 "fails" (verified live, both boxes)
+
+The two boxes log in **differently**; the API actively misleads, so this is the
+map to avoid the rabbit hole. Common to both: `POST /reqproc/proc_post` with
+`goformId=LOGIN`, `username=Base64(account)`, `password=Base64(sha256hex(nonce+pw))`.
+`result:"0"` = success (response carries a `cookie`); the password hash is
+**Base64 of the sha256 HEX string**, not of the raw digest.
+
+|  | box1 (retail Demo-Webs) | box2 (new_RR_B Vue SPA, LOGIN_SECURITY_SUPPORT) |
+|---|---|---|
+| nonce source | `get_random_login` **proc_get cmd** | that cmd is **empty**; nonce is the **`GET_RANDOM_LOGIN` goform** (a POST) |
+| CSRFToken pre-login | (empty, sent or omitted) | **must be ABSENT** on LOGIN; sending `sha256("")` makes it reject |
+| CSRFToken on writes | raw token (`get_token`) | **sha256(token)**, and the token is the LOGIN response's **`cookie`** (its `get_token` cmd stays empty) |
+
+So the one lever that distinguishes them is **which source returns the nonce**;
+`client.get_random_login()` tries the cmd then the goform and sets
+`_nonce_via_goform`, from which `login()` derives `secure_token` (the sha256-CSRF
++ cookie-token scheme). Verified live with the unit's own webui password ->
+`result:"0"`.
+
+**The API lies (confirmed):** a malformed box2 LOGIN returns `result:"1"`
+(looks like "wrong password") or `"3"` **without incrementing `psw_fail_num_str`**
+- so a non-incrementing "1"/"3" means the REQUEST is wrong (missing nonce,
+stray CSRFToken, no username), not the credentials. nv can also mislead:
+`admin_Password` and the per-account `user_Password` key hold different values,
+so trust a login against a fresh nonce over a single nv read. (Actual passwords
+are read from the unit at runtime, never written here or into the code.)
+
 **Shell output pollution (code impact):** box2's BusyBox echoes the command
 back, colours `ls` with ANSI (`\x1b[1;34m..\x1b[m`) and prints a long prompt
 `/mnt/userdata/etc_rw/nv # `. box1 did not, so readers that split shell output
