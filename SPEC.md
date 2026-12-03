@@ -214,6 +214,65 @@ Status: [x]=done+in repo, [~]=partial, [ ]=pending.
 
 - Process: spec-driven, token-lean; every new request recorded here before coding.
 
+## box2 dropbear: clean start (DECISION 2026-12-02)
+
+Stock box2 (DEMO new_RR_B) has NO clean first-exec. Exhaustively proven
+(docs/box2-demo-recon.md): TZ_CMD_SECURE_LOGIN has no backend handler;
+AT+ZTELNET execs /usr/sbin/telnetd which is ABSENT; nv dropbear_enable=y +
+reboot calls /etc/rc.d/rc.sshd which is ABSENT; SET_DEVICE_MODE debug/factory
+starts no adbd (binary absent too, so the ADB keystone does not apply here);
+config import is encrypted-XML nv only - no file drop (config_bin.py); the clean
+upload endpoints give no path control and no exec; no cron. The native /dropbear
+(v2016.74) + host keys DO ship in the rootfs.
+=> The only levers that execute code on box2 are injection (REMOVE_WHITE_SITE),
+reflash to box1 retail, or a crafted FW package (brick). Starting dropbear with
+NO injection on a STOCK box2 is impossible - a property of the stripped DEMO
+image, not the tooling.
+
+Clean steady state (supported):
+- One bootstrap shell (injection once, OR reflash box1 retail which ships the
+  daemons + implements the goform) -> onbox.persist_dropbear(sh): writes the one
+  missing vendor file /etc/rc.d/rc.sshd (execs native /dropbear) to the
+  rw-remounted rootfs + nv set dropbear_enable=y + nv save. From then on the
+  firmware's OWN boot hook (/etc/rc ~l.308) starts dropbear every boot - native,
+  persistent, no re-injection, no upload. Reverse: onbox.unpersist_dropbear(sh).
+- box1 retail: unchanged - TZ_CMD_SECURE_LOGIN / AT+ZTELNET / ADB keystone all
+  work there; no persist hook needed.
+
 ## Rules
 Token-lean: terse replies, cite path:line, no re-reads, cap command output.
 Verify against live router at 192.168.1.1 (anonymous/read-only unless user OKs).
+
+## Injection wired (2026-12-03)
+
+REMOVE_WHITE_SITE was documented but never wired: no code posted it, so the
+"Patch box..." flow could only repair a unit that already had a shell.
+Now `shell.inject_cmd(client, cmd)` posts `goformId=REMOVE_WHITE_SITE` with
+`ids="1 $(cmd)"` (root exec, needs a web login only) and
+`shell.bootstrap_shell()` ladders: already-listening daemon -> the unit's own
+dropbear -> its own busybox telnetd applet -> a busybox the app serves.
+`gui._ensure_device_shell` calls it as the last resort, so Patch box bootstraps
+itself.
+
+Measured live on box2 (DEMO new_RR_B) the same day:
+
+- `ids="1 $(echo ... )"` writes a file as root and answers success; a
+  `busybox wget` payload lands byte-exact in /mnt/userdata.
+- Each injected command resets the HTTP connection and the unit reboots
+  seconds later (uptime 119 -> 26). A multi-step injection ladder therefore
+  cannot finish inside one boot, and /tmp is wiped by that reboot.
+- /tmp, /yaffs and /mnt/userdata are all mounted noexec; only a remounted
+  /tmp execs, and `df /tmp` reports zero capacity.
+- box2's /bin/busybox has wget but NO telnetd applet, so no on-box telnetd is
+  available to start.
+- The native /usr/sbin/dropbear does start from the injection (port 8357), but
+  paramiko 5.1 cannot negotiate its 2016 kex (group14-sha1 and friends), so
+  the app's ssh transport cannot use it either.
+- Persistence already in place on this unit wins: /etc/rc.d/rc.sshd plus nv
+  dropbear_enable=y means the boot hook starts dropbear by itself, so box2 now
+  has a shell after reboot with no injection at all.
+
+Conclusion: injection is wired and proven as root exec; a self-bootstrapping
+telnetd on box2 is still blocked by the reboot-per-injection behaviour and the
+noexec mounts, so the single-shot variant (fetch and start in one `ids` value)
+or an ssh client that speaks sha1 kex are the next things to try.
