@@ -3318,18 +3318,34 @@ class _Handler(BaseHTTPRequestHandler):
         return re.sub(r"[^A-Za-z0-9_.-]", "_",
                       "%s_%s" % (st.device_host or "dev", st.device_source or "default"))
 
+    def _dev_hash(self, sh, node):
+        """Hash a flash node ON THE DEVICE (busybox sha256sum, else md5sum), so
+        the dump can be proven complete against the box's own view of the
+        partition. Returns (algo, hexdigest) or ("", "") if neither tool is
+        present."""
+        for tool, alg in (("sha256sum", "sha256"), ("md5sum", "md5")):
+            try:
+                out = sh.exec("%s %s 2>/dev/null" % (tool, node), settle=3.0)
+            except Exception:  # noqa: BLE001
+                continue
+            m = re.search(r"\b([0-9a-f]{32,64})\b", (out or "").lower())
+            if m:
+                return alg, m.group(1)
+        return "", ""
+
     def _fw_backup(self, b):
         """Full, verifiable backup of every MTD partition into a guarded,
-        per-device directory, with a per-partition sha256 manifest. Read-only
-        on the device: it dumps, it never writes. A backup counts as a restore
-        point only when every partition transferred AND re-hashes clean, which
-        the manifest records honestly."""
+        per-device directory. Dumps over base64-over-shell (works over RNDIS,
+        Wi-Fi or LAN - no TFTP listener needed), and hashes each partition ON
+        THE DEVICE too, so a partition counts as backed up only when the box's
+        own hash matches the bytes we saved. That is what makes it a real
+        restore point and not a truncated copy. Read-only on the device."""
         import json as _json, hashlib, time
+        from zlts20 import firmware as fw
         st = self.state
         with st.lock:
             try:
                 sh = self._ensure_device_shell()
-                from zlts20 import firmware as fw
                 parts = fw.read_mtd(sh)
                 if not parts:
                     return {"ok": False, "error":
@@ -3342,26 +3358,41 @@ class _Handler(BaseHTTPRequestHandler):
                     nm = re.sub(r"[^A-Za-z0-9_.-]", "_", part.get("name", "")) or "part"
                     fname = "%s_%s.bin" % (part["dev"].split("/")[-1], nm)
                     local = out_dir / fname
-                    r = self._pull(sh, part["dev"], str(local))
-                    if not r.get("ok") or not local.is_file():
+                    node = part["dev"].replace("/dev/mtd", "/dev/mtdblock")
+                    alg, dhash = self._dev_hash(sh, node)
+                    try:
+                        fw.dump_partition(sh, part["dev"], str(local))
+                    except Exception as e:  # noqa: BLE001
                         entries.append({"dev": part["dev"], "name": part.get("name", ""),
-                                        "ok": False, "error": r.get("error", "transfer failed")})
+                                        "ok": False, "error": "dump failed: %s" % e})
                         continue
                     data = local.read_bytes()
-                    entries.append({"dev": part["dev"], "name": part.get("name", ""),
-                                    "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                                    "file": fname, "ok": True})
+                    host = (hashlib.md5(data).hexdigest() if alg == "md5"
+                            else hashlib.sha256(data).hexdigest())
+                    match = bool(dhash) and host == dhash
+                    entries.append({
+                        "dev": part["dev"], "name": part.get("name", ""),
+                        "size": len(data), "file": fname,
+                        "alg": alg or "sha256",
+                        "device_hash": dhash, "host_hash": host,
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                        "ok": match, "verified": match,
+                        "error": "" if match else (
+                            "device hash tool missing - cannot prove the dump is complete"
+                            if not dhash else
+                            "device/host hash mismatch - the dump is truncated or corrupt")})
                 complete = bool(entries) and all(e.get("ok") for e in entries)
                 manifest = {"device": {"host": st.device_host, "source": st.device_source},
-                            "created": stamp, "complete": complete, "partitions": entries}
+                            "created": stamp, "complete": complete,
+                            "method": "base64-over-shell", "partitions": entries}
                 (out_dir / "manifest.json").write_text(
                     _json.dumps(manifest, indent=2), encoding="utf-8")
                 return {"ok": complete, "dir": str(out_dir),
                         "saved": len([e for e in entries if e.get("ok")]),
                         "total": len(entries), "manifest": manifest,
                         "error": "" if complete else
-                        "incomplete: some partitions did not transfer (see manifest). "
-                        "This is NOT a safe restore point - retry over a LAN/Wi-Fi link, not USB."}
+                        "NOT a safe restore point: a partition did not transfer or its "
+                        "device hash did not match the saved bytes (see manifest)."}
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": str(e)}
 
