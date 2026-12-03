@@ -110,7 +110,46 @@ FIRMWARE_UPLOAD / EXPORT_UPLOAD / EXPORT_TCPDUMP / REQUEST).
   `/etc/configupdate.zip` to `/mnt/userdata/tz_upgrade_file_path` at boot.
 - No cron daemon was found (no write-triggered exec).
 - Net: a clean file-write primitive exists but gives no path control and no
-  execution, so it cannot drop and run a busybox/dropbear.
+execution, so it cannot drop and run a busybox/dropbear.
+- Wire shape, from the SPA itself (`chunk-6a9a0670.js` / `chunk-004706b0.js`),
+  re-verified live 2026-12-03 with the egress source bound to `192.168.1.178`:
+  - `POST {baseUrl}/cgi-bin/sys_update/<original filename>`, multipart field
+    `file`. The `<name>` is literally the uploaded file's name.
+  - Client-side only: `.img`/`.bin` and 1-30 MB (or any name when the account
+    has power). The handler does not check.
+  - Apply step is a separate goform, `goformId=TZ_START_SYSTEM_UPGRADE`
+    (`device_upgrade`), with no path argument - the server stages the file.
+  - `POST {baseUrl}/cgi-bin/fw_update/<name>.zip|.gz`, same field, <=64 MB;
+    an invalid body is rejected with `{"result":"failure5"}`.
+  - The upload on this run succeeded with NO login and no CSRFToken (the SPA
+    sends neither for these two URLs), so the handler is not auth-gated. That
+    does not change the outcome: the body still lands on the fixed staging path
+    above and nothing executes it.
+  - Suffix is not a path: `..%2f`/`%2e%2e/` are accepted but change nothing, and
+    goahead normalises a literal `../` and answers the dispatcher
+    (`Document Error: Site or Page Not Found`). A marker uploaded this way is
+    not served by the web root either (unknown paths 302 to `main.html`).
+
+## 5b. TR-069 is closed on this build (final)
+
+Asked directly whether TR-069 can be the first-exec lever: it cannot, for four
+independent reasons, all verified 2026-12-03.
+
+- No way to point the unit at our ACS: `setTR069Config`, `TR069_SET`,
+  `SET_TR069`, `set_tr069` all return `{"result":"failure"}` while a control
+  goform (`ORANGE_SET_NEED_LANGUAGE`) returns `success`, so the dispatcher is
+  live and these handlers are simply absent. `setTR069Config` appears once in
+  the SPA, in a response mapper only; there is no TR-069 page.
+- No CWMP listener: a 28-port sweep of `192.168.1.1` from `192.168.1.178` finds
+  only 53/80/443 - no 7547, so no connection-request endpoint.
+- No Inform to a listener we control: a full ACS (`zlts20.acs`) ran 5 minutes on
+  `192.168.1.178:8720` and logged `informs=0 params=0`.
+- No AT shortcut either: the TR-069 verbs (`AT+ZTR069`, `AT+ZCWM`, `AT+ZACS`,
+  `AT+ZCWMP?`) all answer `6003` (unsupported).
+
+A CPE only Informs to the URL it already holds, and we can neither write that
+URL nor spoof its DNS from the LAN side, so TR-069 cannot be the first code
+execution on a stock box2. The only levers remain those in section 6.
 
 ## 6. box2 first-exec: exhaustive negative
 
