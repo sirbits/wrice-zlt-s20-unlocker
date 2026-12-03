@@ -655,3 +655,48 @@ What the session unlocks: `TZ_START_SYSTEM_UPGRADE` answers
 emptied, `tz_upgrade_state=error` at the RSA gate, no reboot). Cookie-less
 requests to the same goform answer `{"result":"failure"}`, which is why the path
 looked gated by something other than a session.
+
+## 15. Authenticated upgrade chain, and what still gates it
+
+With the session from section 14 the web path is now exercised end to end. No
+step used a shell on the unit; the shell was only used to observe results.
+
+1. `POST /cgi-bin/sys_update/<name>` with the package as the RAW request body
+   writes `/mnt/userdata/tz_upgrade_file_path/V3Tupdatefile` byte for byte
+   (md5 matches locally). The SPA's multipart upload adds a couple of hundred
+   bytes around the file, so it is not byte-exact; the CGI answers
+   `{"result":"failure2"}` for the raw shape but still stores it exactly.
+2. `POST proc_post goformId=TZ_START_SYSTEM_UPGRADE` answers
+   `{"result":"success"}` and runs `/bin/tzextract`.
+3. `tzextract` uses the key `E=m*c^2_v3t` for BOTH the outer AES-256 layer
+   (`openssl enc -d -aes256 -k E=m*c^2_v3t -md md5`) and the inner zip password.
+   The earlier note about `tzv3tkeeper` is wrong for this unit.
+4. The script extracts every member BEFORE the RSA verify. On a failed verify
+   it removes only the `*.img`, `digest.txt` and `signature.bin`; everything
+   else stays in the staging directory, `tz_upgrade_state=error`, no reboot.
+   That makes the staging dir a drop for arbitrary files.
+
+The config path then hands that drop to `tz_macwriter tz_update`
+(`TZ_START_CONFIG_UPDATE`). Measured behaviour:
+
+* it reads `<staging>/tz_config_update/tzupdate_config.conf` as its "encry
+  config", requires a checksum, writes `<staging>/apply_config.conf`, moves
+  `*.conf` to `/yaffs`, then runs `apply_config`;
+* a plaintext config is refused with `encry config file check sum FAIL` and
+  `/yaffs/apply_config.conf` keeps its md5 (`fedc93ad...`), although `/yaffs`
+  is mounted rw and writable;
+* its own `mkdir ... && unzip -q -o ...` step extracts nothing on this build
+  (`mv` then reports the files missing), so a `tz_config_update/` directory
+  carried inside the package is picked up instead.
+
+`util_encrypt_file_content` in `libtozed.so` (ARM, symbols intact) is an 8-byte
+repeating XOR with key `89 ef de bc 9a f8 78 89`; XOR alone does not satisfy the
+config guard, so the checksum header or a further cipher sits in front of it.
+
+Two gates remain, both crypto, neither auth:
+
+* system upgrade: 1024-bit RSA verify against `/etc/rsa_public_key.pem`;
+* config update: the encrypted, checksummed `tzupdate_config.conf` body.
+
+Nothing from these tests persisted: staging is empty, no nv flag was written,
+`apply_config.conf` is unchanged, and no applier process is left running.
