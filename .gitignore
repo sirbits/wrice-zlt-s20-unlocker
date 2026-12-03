@@ -35,3 +35,6 @@ docs/ssh-enable-vectors.md
 # device-data outputs (local only, never push)
 tools/box2-diag.txt
 tools/box2-apply-log.txt
+
+# device partition backups (local only, never push)
+backups/

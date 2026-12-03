@@ -1058,14 +1058,15 @@ _FIRMWARE = r"""<div class="wrap">
 <div class="view-head">
 <h1>Firmware <span class="tag" id="host" style="vertical-align:middle">...</span></h1>
 <div class="row stoolbar"><button class="pri" onclick="fwList()">List partitions</button>
-<button id="btnDumpAll" onclick="fwDump('')" disabled>Dump all to Desktop</button></div></div>
+<button id="btnDumpAll" onclick="fwDump('')" disabled>Dump all to Desktop</button><button class="pri" id="btnBackup" onclick="fwBackup()" disabled title="Dump every partition to a guarded, hash-verified backup folder (read-only on the device)">Back up all (guarded)</button><button id="btnVerify" onclick="fwVerify()" title="Re-hash the latest backup to confirm it is a valid restore point">Verify latest</button></div></div>
 <div class="sub" style="margin:0 0 8px"><span id="fwconn" class="mut">root shell: not connected</span><span id="fwst"></span></div>
+<div id="bklist" class="hint" style="margin:0 0 8px"></div>
 <div class="card pad0" style="padding:0;margin-top:6px"><table id="fwtbl" data-keep><tr><td class="sub" style="padding:16px">List partitions to begin. This opens a root shell on the device (connect it in Shell first if it needs a login), reads <code>/proc/mtd</code>, and streams each partition out as base64 to your Desktop.</td></tr></table></div>
 </div>
 <script>
 async function post(u,b){var r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json();}
 function setFwConn(on){var p=document.getElementById('fwconn');p.textContent=on?'root shell: ready':'root shell: not connected';p.style.color=on?'var(--ok)':'var(--muted)';
-  document.getElementById('btnDumpAll').disabled=!on;}
+  document.getElementById('btnDumpAll').disabled=!on;document.getElementById('btnBackup').disabled=!on;}
 async function ensureLineShell(){
   // Prefer ADB (root, no password); fall back to telnet (may hit TZ login).
   var d=await post('/api/shell/open',{transport:'adb'});
@@ -1084,7 +1085,25 @@ async function fwDump(dev){var s=document.getElementById('fwst');
   s.textContent=' dumping '+(dev||'all')+' (base64 stream, can be slow)...';
   var d=await post('/api/fw/dump',{dev:dev});if(!d.ok){s.innerHTML=' <span class=bad>'+(d.error||'failed')+'</span>';return;}
   s.innerHTML=' <span class=ok>saved to Desktop: '+d.result.map(function(r){return r.error?(r.dev+' ERR'):(r.dev+' '+(r.bytes/1024).toFixed(0)+'KB');}).join(', ')+'</span>';}
+function esc(s){return (s==null?'':(''+s)).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}
+async function loadBackups(){try{var d=await post('/api/fw/backups',{});var e=document.getElementById('bklist');if(!e)return;
+  if(!d.backups||!d.backups.length){e.innerHTML='<span class=mut>No backups yet. \"Back up all\" dumps every partition and hashes it; needs a LAN/Wi-Fi link (not USB).</span>';return;}
+  e.innerHTML='<b style="color:var(--ink)">Backups:</b> '+d.backups.map(function(b){
+    return esc(b.created)+' ('+b.parts+' parts, '+(b.complete?'<span class=ok>complete</span>':'<span class=bad>incomplete</span>')+')';}).join(' &middot; ');}catch(e){}}
+async function fwBackup(){var s=document.getElementById('fwst');
+  if(!await ensureLineShell()){s.innerHTML=' <span class=bad>no root shell (connect it on the Shell page first)</span>';return;}
+  s.innerHTML=' <span class=mut>backing up every partition over TFTP (needs a LAN/Wi-Fi link, not USB; this can take several minutes)...</span>';
+  var d=await post('/api/fw/backup',{});
+  if(!d.ok){s.innerHTML=' <span class=bad>'+esc(d.error||'backup failed')+'</span>';loadBackups();return;}
+  s.innerHTML=' <span class=ok>backup complete: '+d.saved+'/'+d.total+' partitions, each hashed &rarr; '+esc(d.dir)+'</span>';loadBackups();}
+async function fwVerify(){var s=document.getElementById('fwst');s.innerHTML=' <span class=mut>re-hashing the latest backup...</span>';
+  var d=await post('/api/fw/verify',{});
+  if(!d.ok&&d.error){s.innerHTML=' <span class=bad>'+esc(d.error)+'</span>';return;}
+  var bad=(d.results||[]).filter(function(r){return r.status!=='ok';});
+  s.innerHTML=d.ok?(' <span class=ok>'+esc(d.verdict)+' ('+(d.results||[]).length+' partitions re-hashed clean)</span>')
+    :(' <span class=bad>'+esc(d.verdict||'verify failed')+': '+bad.map(function(r){return esc(r.name)+' '+esc(r.status);}).join(', ')+'</span>');}
 fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').textContent=d.host);
+loadBackups();
 // Opening this view should put us ready to work: auto-open the root shell if it
 // is not already up, so the user does not have to go to the Shell tab first.
 (async function(){var s=document.getElementById('fwst');s.innerHTML=' <span class=mut>connecting root shell...</span>';
@@ -2026,6 +2045,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._fw_list())
         elif p == "/api/fw/dump":
             self._json(self._fw_dump(b))
+        elif p == "/api/fw/backup":
+            self._json(self._fw_backup(b))
+        elif p == "/api/fw/verify":
+            self._json(self._fw_verify(b))
+        elif p == "/api/fw/backups":
+            self._json(self._fw_backups(b))
         elif p == "/api/tr069/queue":
             self._json(self._tr069_queue(b))
         elif p == "/api/tr069/clear":
@@ -3026,6 +3051,26 @@ class _Handler(BaseHTTPRequestHandler):
                 return _SharedShell(sh, st.shell_lock)
             except Exception as e:  # noqa: BLE001
                 err.append("discovery: %s" % e)
+
+            # Last resort: this build ships no daemon at all (DEMO new_RR_B has
+            # no telnetd, no adbd and an unimplemented TZ_CMD_SECURE_LOGIN), so
+            # push one in through the REMOVE_WHITE_SITE injection - the only
+            # exec lever such a build has. This is what lets "Patch box..."
+            # bootstrap itself instead of requiring an existing shell.
+            try:
+                res = shmod.bootstrap_shell(
+                    st.client(), host, source_ip=src,
+                    busybox_url="http://%s/files/busybox" % self._file_base())
+                if res.get("transport"):
+                    tr = res["transport"]
+                    sh = shmod.open_shell(host, tr, username="root", password=pw,
+                                          source_ip=src)
+                    sh.exec("id -u", settle=0.3)
+                    st.shell, st.shell_transport = sh, tr
+                    return _SharedShell(sh, st.shell_lock)
+                err.append("injection bootstrap: %s" % res.get("error", "failed"))
+            except Exception as e:  # noqa: BLE001
+                err.append("injection bootstrap: %s" % e)
             raise RuntimeError("no root shell on %s (%s)"
                                % (host, "; ".join(err[-2:])))
 
@@ -3264,6 +3309,115 @@ class _Handler(BaseHTTPRequestHandler):
                 return {"ok": any(r.get("ok") for r in results), "dir": out_dir, "result": results}
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": str(e)}
+
+    def _backup_root(self):
+        return Path(__file__).resolve().parent.parent / "backups"
+
+    def _backup_key(self):
+        st = self.state
+        return re.sub(r"[^A-Za-z0-9_.-]", "_",
+                      "%s_%s" % (st.device_host or "dev", st.device_source or "default"))
+
+    def _fw_backup(self, b):
+        """Full, verifiable backup of every MTD partition into a guarded,
+        per-device directory, with a per-partition sha256 manifest. Read-only
+        on the device: it dumps, it never writes. A backup counts as a restore
+        point only when every partition transferred AND re-hashes clean, which
+        the manifest records honestly."""
+        import json as _json, hashlib, time
+        st = self.state
+        with st.lock:
+            try:
+                sh = self._ensure_device_shell()
+                from zlts20 import firmware as fw
+                parts = fw.read_mtd(sh)
+                if not parts:
+                    return {"ok": False, "error":
+                            "no /proc/mtd partitions read (need a root shell on the unit)"}
+                stamp = time.strftime("%Y%m%d-%H%M%S")
+                out_dir = self._backup_root() / self._backup_key() / stamp
+                out_dir.mkdir(parents=True, exist_ok=True)
+                entries = []
+                for part in parts:
+                    nm = re.sub(r"[^A-Za-z0-9_.-]", "_", part.get("name", "")) or "part"
+                    fname = "%s_%s.bin" % (part["dev"].split("/")[-1], nm)
+                    local = out_dir / fname
+                    r = self._pull(sh, part["dev"], str(local))
+                    if not r.get("ok") or not local.is_file():
+                        entries.append({"dev": part["dev"], "name": part.get("name", ""),
+                                        "ok": False, "error": r.get("error", "transfer failed")})
+                        continue
+                    data = local.read_bytes()
+                    entries.append({"dev": part["dev"], "name": part.get("name", ""),
+                                    "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                                    "file": fname, "ok": True})
+                complete = bool(entries) and all(e.get("ok") for e in entries)
+                manifest = {"device": {"host": st.device_host, "source": st.device_source},
+                            "created": stamp, "complete": complete, "partitions": entries}
+                (out_dir / "manifest.json").write_text(
+                    _json.dumps(manifest, indent=2), encoding="utf-8")
+                return {"ok": complete, "dir": str(out_dir),
+                        "saved": len([e for e in entries if e.get("ok")]),
+                        "total": len(entries), "manifest": manifest,
+                        "error": "" if complete else
+                        "incomplete: some partitions did not transfer (see manifest). "
+                        "This is NOT a safe restore point - retry over a LAN/Wi-Fi link, not USB."}
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "error": str(e)}
+
+    def _fw_backups(self, b):
+        """List this device's backups, newest first, with their complete flag."""
+        import json as _json
+        base = self._backup_root() / self._backup_key()
+        out = []
+        if base.is_dir():
+            for d in sorted(base.iterdir(), reverse=True):
+                mf = d / "manifest.json"
+                if mf.is_file():
+                    try:
+                        m = _json.loads(mf.read_text(encoding="utf-8"))
+                        out.append({"dir": str(d), "created": m.get("created", d.name),
+                                    "complete": m.get("complete", False),
+                                    "parts": len(m.get("partitions", []))})
+                    except Exception:  # noqa: BLE001
+                        pass
+        return {"ok": True, "backups": out}
+
+    def _fw_verify(self, b):
+        """Re-read a saved backup and re-hash every partition against its
+        manifest, so you know it is intact before trusting it as a restore
+        point. Pure local read; the device is not touched."""
+        import json as _json, hashlib
+        try:
+            d = (b.get("dir") or "").strip()
+            if d:
+                out_dir = Path(d)
+            else:
+                base = self._backup_root() / self._backup_key()
+                cands = ([x for x in sorted(base.iterdir(), reverse=True)
+                          if (x / "manifest.json").is_file()] if base.is_dir() else [])
+                if not cands:
+                    return {"ok": False, "error": "no backup found for this device yet"}
+                out_dir = cands[0]
+            man = _json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+            results, ok_all = [], True
+            for e in man.get("partitions", []):
+                if not e.get("ok"):
+                    results.append({"name": e.get("name", ""), "dev": e.get("dev", ""),
+                                    "status": "was-incomplete"}); ok_all = False; continue
+                fp = out_dir / e["file"]
+                if not fp.is_file():
+                    results.append({"name": e["name"], "dev": e["dev"], "status": "MISSING"})
+                    ok_all = False; continue
+                good = hashlib.sha256(fp.read_bytes()).hexdigest() == e["sha256"]
+                results.append({"name": e["name"], "dev": e["dev"],
+                                "status": "ok" if good else "HASH MISMATCH"})
+                ok_all = ok_all and good
+            return {"ok": ok_all, "dir": str(out_dir), "results": results,
+                    "verdict": "intact restore point" if ok_all else
+                    "NOT a safe restore point - re-run the backup"}
+        except Exception as ex:  # noqa: BLE001
+            return {"ok": False, "error": str(ex)}
 
     def _shell_close(self):
         with self.state.lock:
