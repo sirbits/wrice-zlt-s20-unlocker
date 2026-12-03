@@ -154,31 +154,56 @@ def _is_locked(flags: Dict[str, str], cpin: str) -> bool:
     return False
 
 
+def nv_show_map(shell) -> Dict[str, str]:
+    """Full {name: value} from a single ``nv show`` dump. Reading every value
+    from one dump avoids an ``nv get`` per key (a dozen shell round-trips)."""
+    out: Dict[str, str] = {}
+    try:
+        raw = shell.exec("nv show 2>/dev/null", settle=2.0)
+    except Exception:  # noqa: BLE001
+        return out
+    for ln in raw.replace("\r", "").split("\n"):
+        ss = ln.strip()
+        if "=" not in ss or ss.lower().startswith(("nv show", "~")):
+            continue
+        name, _, val = ss.partition("=")
+        name = name.strip()
+        if name and " " not in name:
+            out[name] = val.strip()
+    return out
+
+
 def read_status(shell, present: Optional[set] = None) -> Dict:
     """Return the current lock picture without changing anything.
 
     Only keys this unit actually has are reported, so a variant's keys (e.g.
     box2's ``orange_lock_plmn_state``) never appear on a unit that lacks them.
     """
+    nvmap = nv_show_map(shell)
     if present is None:
-        present = nv_show_keys(shell)
+        present = set(nvmap.keys()) if nvmap else None
 
     def has(key: str) -> bool:
         return True if present is None else key in present
 
+    def g(key: str) -> str:
+        # value from the one nv-show dump; fall back to a direct nv get only
+        # when the dump did not carry it (e.g. nv show failed).
+        return nvmap[key] if key in nvmap else nv_get(shell, key)
+
     flags: Dict[str, str] = {}
     for k in _LOCK_FLAGS:
         if has(k):
-            flags[k] = nv_get(shell, k)
+            flags[k] = g(k)
     cops = _at(shell, "AT+COPS?")
     cpin = _at(shell, "AT+CPIN?")
-    plmn = nv_get(shell, "sim_plmn") or nv_get(shell, "network_num_oper")
-    operator = nv_get(shell, "network_provider")
+    plmn = g("sim_plmn") or g("network_num_oper")
+    operator = g("network_provider")
     pwd = ""
     for k in _PWD_KEYS:
         if not has(k):
             continue
-        pwd = nv_get(shell, k)
+        pwd = g(k)
         if pwd:
             break
     locked = _is_locked(flags, cpin)

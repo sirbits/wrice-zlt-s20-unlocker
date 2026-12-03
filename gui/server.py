@@ -1501,11 +1501,27 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code, body, ctype="text/html; charset=utf-8"):
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            # The browser closed the tab or gave up waiting on a slow device
+            # operation (a push waits on the unit's own download). The work is
+            # already done and there is nobody left to answer, which is not a
+            # server fault, so it must not surface as a traceback.
+            self.close_connection = True
+
+    def handle_error(self, request, client_address):
+        """A client that walked away is normal; anything else still reports."""
+        import sys
+        if isinstance(sys.exc_info()[1],
+                      (BrokenPipeError, ConnectionAbortedError,
+                       ConnectionResetError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
 
     def _json(self, obj, code=200):
         self._send(code, json.dumps(obj).encode("utf-8"), "application/json")
@@ -2455,10 +2471,17 @@ class _Handler(BaseHTTPRequestHandler):
     def _dev_status(self):
         try:
             from zlts20 import commands
+            from zlts20.commands import SIGNAL, BAND_CELL, APN, DEVICE
             c = self.state.read_client()
-            rd = commands.Reads(c)
-            sig, bc = rd.signal(), rd.band_cell()
-            ap, dv = rd.apn(), rd.device()
+            # One multi-key GET instead of four sequential reads: proc_get takes
+            # many cmds at once, so signal + band + apn + device come back in a
+            # single round-trip (the Device page did four).
+            keys = list(dict.fromkeys(tuple(SIGNAL) + tuple(BAND_CELL)
+                                      + tuple(APN) + tuple(DEVICE)))
+            data = c.get(*keys, multi=True)
+            if not isinstance(data, dict):
+                data = {}
+            sig = bc = ap = dv = data
             # Variant fallbacks, read from this box's own bound client only:
             # the Demo-Webs build has no wa_inner_version (use cr_version) and
             # no lte_rsrp (use rssi). Never another box's reading.
