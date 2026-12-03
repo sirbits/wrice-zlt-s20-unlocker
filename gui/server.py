@@ -3238,16 +3238,104 @@ class _Handler(BaseHTTPRequestHandler):
         return buf
 
     def _pull(self, sh, remote, local_path, *, is_dir=False):
-        """Pull a device path to local_path over TFTP. Binary-safe, no base64.
+        """Pull a device path to local_path, link-agnostic and self-selecting.
 
-        Files stream directly; /dev/* block nodes are dd'd to a temp first;
-        directories are tar+gzip'd. Works on any S20-family busybox with tftp.
-        """
+        Tries fast TFTP when a listener route exists (works on stock busybox,
+        which has no base64); falls back to universal chunked base64-over-shell,
+        which works over RNDIS/USB or any build whose busybox HAS base64 (box 2
+        after patching). One of the two always works, whatever the link."""
+        lan = self._lan_ip()
+        tftp_err = ""
+        if lan and not lan.startswith("127."):
+            try:
+                r = self._pull_tftp(sh, remote, local_path, is_dir=is_dir, lan=lan)
+                if r.get("ok"):
+                    r["via"] = "tftp"
+                    return r
+                tftp_err = r.get("error", "tftp failed")
+            except Exception as e:  # noqa: BLE001
+                tftp_err = "tftp: %s" % e
+        else:
+            tftp_err = "no LAN listener route for tftp"
+        r2 = self._pull_b64(sh, remote, local_path, is_dir=is_dir)
+        if r2.get("ok"):
+            r2["via"] = "base64"
+            return r2
+        r2["error"] = "no working transfer: tftp(%s); base64(%s)" % (
+            tftp_err, r2.get("error", ""))
+        return r2
+
+    def _read_until(self, sh, cmd, start, end, timeout=120.0):
+        """Run cmd bracketed by echo markers and return the text strictly
+        between the last start marker and the following end marker. Uses the
+        raw read loop so a large stream is not cut at an idle gap."""
+        if hasattr(sh, "_write") and hasattr(sh, "_read"):
+            sh._write("echo %s; %s; echo %s\n" % (start, cmd, end))
+            deadline = time.time() + timeout
+            buf = ""
+            while time.time() < deadline:
+                buf += sh._read(1.0)
+                a = buf.rfind(start)
+                if a >= 0 and buf.find(end, a + len(start)) >= 0:
+                    break
+        else:
+            buf = sh.exec("echo %s; %s; echo %s" % (start, cmd, end), settle=2.5)
+        a = buf.rfind(start)
+        b = buf.find(end, a + len(start)) if a >= 0 else -1
+        return buf[a + len(start):b] if (a >= 0 and b > a) else ""
+
+    def _pull_b64(self, sh, remote, local_path, *, is_dir=False):
+        """Universal fallback: stream the node out as base64 over the shell, in
+        1 MiB chunks (dd skip/count) so a huge partition never rides one read.
+        Needs base64 on the device; stops at the first short/empty chunk."""
+        import base64 as _b64, re as _re, posixpath
+        S, E = "ZWRB64S", "ZWRB64E"
+
+        def dec(seg):
+            c = "".join(_re.findall(r"[A-Za-z0-9+/=]", seg or ""))
+            if len(c) % 4:
+                c = c[:-(len(c) % 4)]
+            try:
+                return _b64.b64decode(c, validate=False)
+            except Exception:  # noqa: BLE001
+                return b""
+        try:
+            if is_dir:
+                parent = posixpath.dirname(remote.rstrip("/")) or "/"
+                base = posixpath.basename(remote.rstrip("/")) or "."
+                data = dec(self._read_until(
+                    sh, "tar czf - -C '%s' '%s' 2>/dev/null | base64" % (parent, base),
+                    S, E, timeout=120.0))
+                if not data:
+                    return {"ok": False, "error": "base64 dir read empty (no base64 on device?)"}
+                with open(local_path, "wb") as f:
+                    f.write(data)
+                return {"ok": True, "bytes": len(data), "path": local_path}
+            chunk, total, i = 1048576, bytearray(), 0
+            while True:
+                piece = dec(self._read_until(
+                    sh, "dd if='%s' bs=%d skip=%d count=1 2>/dev/null | base64"
+                    % (remote, chunk, i), S, E, timeout=120.0))
+                if not piece:
+                    break
+                total += piece
+                i += 1
+                if len(piece) < chunk:
+                    break
+            if not total:
+                return {"ok": False, "error":
+                        "base64 read empty (device has no base64, or node is empty)"}
+            with open(local_path, "wb") as f:
+                f.write(total)
+            return {"ok": True, "bytes": len(total), "path": local_path}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": "base64 pull: %s" % e}
+
+    def _pull_tftp(self, sh, remote, local_path, *, is_dir=False, lan=""):
+        """Fast path: device pushes the file to a one-shot TFTP receiver on the
+        PC. Needs a reachable listener route, but no base64 on the device."""
         from zlts20 import tftp as _tftp
         import posixpath
-        lan = self._lan_ip()
-        if not lan or lan.startswith("127."):
-            return {"ok": False, "error": "no LAN route to the device (connect over WiFi/LAN, not USB) for file transfer"}
         src, cleanup = remote, ""
         if is_dir:
             parent = posixpath.dirname(remote.rstrip("/")) or "/"
@@ -3360,11 +3448,10 @@ class _Handler(BaseHTTPRequestHandler):
                     local = out_dir / fname
                     node = part["dev"].replace("/dev/mtd", "/dev/mtdblock")
                     alg, dhash = self._dev_hash(sh, node)
-                    try:
-                        fw.dump_partition(sh, part["dev"], str(local))
-                    except Exception as e:  # noqa: BLE001
+                    pr = self._pull(sh, part["dev"], str(local))
+                    if not pr.get("ok") or not local.is_file():
                         entries.append({"dev": part["dev"], "name": part.get("name", ""),
-                                        "ok": False, "error": "dump failed: %s" % e})
+                                        "ok": False, "error": pr.get("error", "transfer failed")})
                         continue
                     data = local.read_bytes()
                     host = (hashlib.md5(data).hexdigest() if alg == "md5"
