@@ -148,6 +148,7 @@ class _State:
         self._auth_err = ""
         self.login_lock = threading.RLock()
         self.acs = acsmod.Acs()
+        self.backup = {"running": False}
 
     def cred_key(self) -> Tuple[str, str]:
         """Identity a credential is stored under: the device and its link."""
@@ -1077,6 +1078,7 @@ _FIRMWARE = r"""<div class="wrap">
 <button id="btnDumpAll" onclick="fwDump('')" disabled>Dump all to Desktop</button><button class="pri" id="btnBackup" onclick="fwBackup()" disabled title="Dump every partition to a guarded, hash-verified backup folder (read-only on the device)">Back up all (guarded)</button><button id="btnVerify" onclick="fwVerify()" title="Re-hash the latest backup to confirm it is a valid restore point">Verify latest</button></div></div>
 <div class="sub" style="margin:0 0 8px"><span id="fwconn" class="mut">root shell: not connected</span><span id="fwst"></span></div>
 <div id="bklist" class="hint" style="margin:0 0 8px"></div>
+<div id="bkprog" class="subpanel" style="display:none;margin:0 0 10px;font:12px var(--mono)"></div>
 <div class="card pad0" style="padding:0;margin-top:6px"><table id="fwtbl" data-keep><tr><td class="sub" style="padding:16px">List partitions to begin. This opens a root shell on the device (connect it in Shell first if it needs a login), reads <code>/proc/mtd</code>, and streams each partition out as base64 to your Desktop.</td></tr></table></div>
 </div>
 <script>
@@ -1106,12 +1108,35 @@ async function loadBackups(){try{var d=await post('/api/fw/backups',{});var e=do
   if(!d.backups||!d.backups.length){e.innerHTML='<span class=mut>No backups yet. \"Back up all\" dumps every partition and hashes it; needs a LAN/Wi-Fi link (not USB).</span>';return;}
   e.innerHTML='<b style="color:var(--ink)">Backups:</b> '+d.backups.map(function(b){
     return esc(b.created)+' ('+b.parts+' parts, '+(b.complete?'<span class=ok>complete</span>':'<span class=bad>incomplete</span>')+')';}).join(' &middot; ');}catch(e){}}
+var __bkTimer=null;
 async function fwBackup(){var s=document.getElementById('fwst');
   if(!await ensureLineShell()){s.innerHTML=' <span class=bad>no root shell (connect it on the Shell page first)</span>';return;}
-  s.innerHTML=' <span class=mut>backing up every partition over TFTP (needs a LAN/Wi-Fi link, not USB; this can take several minutes)...</span>';
+  s.innerHTML=' <span class=mut>starting backup...</span>';
   var d=await post('/api/fw/backup',{});
-  if(!d.ok){s.innerHTML=' <span class=bad>'+esc(d.error||'backup failed')+'</span>';loadBackups();return;}
-  s.innerHTML=' <span class=ok>backup complete: '+d.saved+'/'+d.total+' partitions, each hashed &rarr; '+esc(d.dir)+'</span>';loadBackups();}
+  if(!d.ok){s.innerHTML=' <span class=bad>'+esc(d.error||'could not start backup')+'</span>';return;}
+  document.getElementById('bkprog').style.display='';pollBackup();}
+function bkMark(st){return st==='ok'?'<span class=ok>[ok]</span>'
+  :st==='dumping'?'<span class=warn>[....]</span>'
+  :st==='pending'?'<span class=mut>[    ]</span>'
+  :st==='unverified'?'<span class=warn>[unverified]</span>'
+  :'<span class=bad>['+esc(st)+']</span>';}
+async function pollBackup(){
+  var d=await post('/api/fw/backup/status',{});var pr=(d&&d.progress)||{};
+  var box=document.getElementById('bkprog');
+  if(box){
+    var head='<div style="margin-bottom:6px;color:var(--ink)"><b>Backup</b> '
+      +(pr.total?(( pr.done||0)+' / '+pr.total+' partitions'):'')
+      +(pr.running&&pr.current?(' &middot; now: '+esc(pr.current)):'')+'</div>';
+    var rows=(pr.partitions||[]).map(function(x){
+      return '<div>'+bkMark(x.status)+' '+esc(x.name||x.dev)+'</div>';}).join('');
+    box.innerHTML=head+rows;
+  }
+  if(pr.running){clearTimeout(__bkTimer);__bkTimer=setTimeout(pollBackup,1500);return;}
+  var s=document.getElementById('fwst');
+  if(pr.error){s.innerHTML=' <span class=bad>'+esc(pr.error)+'</span>';}
+  else if(pr.complete){s.innerHTML=' <span class=ok>backup complete and verified against the device &rarr; '+esc(pr.dir||'')+'</span>';}
+  else{s.innerHTML=' <span class=bad>backup finished but NOT a safe restore point - see the list above</span>';}
+  loadBackups();}
 async function fwVerify(){var s=document.getElementById('fwst');s.innerHTML=' <span class=mut>re-hashing the latest backup...</span>';
   var d=await post('/api/fw/verify',{});
   if(!d.ok&&d.error){s.innerHTML=' <span class=bad>'+esc(d.error)+'</span>';return;}
@@ -1120,6 +1145,7 @@ async function fwVerify(){var s=document.getElementById('fwst');s.innerHTML=' <s
     :(' <span class=bad>'+esc(d.verdict||'verify failed')+': '+bad.map(function(r){return esc(r.name)+' '+esc(r.status);}).join(', ')+'</span>');}
 fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').textContent=d.host);
 loadBackups();
+post('/api/fw/backup/status',{}).then(function(d){if(d&&d.progress&&d.progress.running){document.getElementById('bkprog').style.display='';pollBackup();}});
 // Opening this view should put us ready to work: auto-open the root shell if it
 // is not already up, so the user does not have to go to the Shell tab first.
 (async function(){var s=document.getElementById('fwst');s.innerHTML=' <span class=mut>connecting root shell...</span>';
@@ -2065,6 +2091,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._fw_dump(b))
         elif p == "/api/fw/backup":
             self._json(self._fw_backup(b))
+        elif p == "/api/fw/backup/status":
+            self._json(self._fw_backup_status(b))
         elif p == "/api/fw/verify":
             self._json(self._fw_verify(b))
         elif p == "/api/fw/backups":
@@ -3463,28 +3491,51 @@ class _Handler(BaseHTTPRequestHandler):
                 return alg, m.group(1)
         return "", ""
 
+    def _fw_backup_status(self, b):
+        prog = getattr(self.state, "backup", None) or {"running": False}
+        return {"ok": True, "progress": prog}
+
     def _fw_backup(self, b):
-        """Full, verifiable backup of every MTD partition into a guarded,
-        per-device directory. Dumps over base64-over-shell (works over RNDIS,
-        Wi-Fi or LAN - no TFTP listener needed), and hashes each partition ON
-        THE DEVICE too, so a partition counts as backed up only when the box's
-        own hash matches the bytes we saved. That is what makes it a real
-        restore point and not a truncated copy. Read-only on the device."""
+        """Start a full backup in the background and return at once; the UI
+        polls /api/fw/backup/status for live per-partition progress. Read-only
+        on the device."""
+        st = self.state
+        if getattr(st, "backup", {}).get("running"):
+            return {"ok": True, "started": False, "running": True}
+        st.backup = {"running": True, "total": 0, "done": 0,
+                     "current": "reading partitions", "dir": "",
+                     "complete": False, "error": "", "partitions": []}
+        threading.Thread(target=self._fw_backup_run, daemon=True).start()
+        return {"ok": True, "started": True}
+
+    def _fw_backup_run(self):
+        """Background worker: dump every partition via the link-agnostic _pull,
+        hash each ON THE DEVICE and against the saved bytes, and update
+        self.state.backup as it goes so the UI can show progress live."""
         import json as _json, hashlib, time
         from zlts20 import firmware as fw
         st = self.state
-        with st.lock:
-            try:
+        prog = st.backup
+        try:
+            with st.lock:
                 sh = self._ensure_device_shell()
                 parts = fw.read_mtd(sh)
                 if not parts:
-                    return {"ok": False, "error":
-                            "no /proc/mtd partitions read (need a root shell on the unit)"}
+                    prog.update({"running": False,
+                                 "error": "no /proc/mtd partitions (need a root shell)"})
+                    return
                 stamp = time.strftime("%Y%m%d-%H%M%S")
                 out_dir = self._backup_root() / self._backup_key() / stamp
                 out_dir.mkdir(parents=True, exist_ok=True)
+                prog["dir"] = str(out_dir)
+                prog["total"] = len(parts)
+                prog["current"] = ""
+                prog["partitions"] = [{"name": p.get("name", ""), "dev": p["dev"],
+                                       "status": "pending"} for p in parts]
                 entries = []
-                for part in parts:
+                for idx, part in enumerate(parts):
+                    prog["current"] = part.get("name", "") or part["dev"]
+                    prog["partitions"][idx]["status"] = "dumping"
                     nm = re.sub(r"[^A-Za-z0-9_.-]", "_", part.get("name", "")) or "part"
                     fname = "%s_%s.bin" % (part["dev"].split("/")[-1], nm)
                     local = out_dir / fname
@@ -3494,6 +3545,8 @@ class _Handler(BaseHTTPRequestHandler):
                     if not pr.get("ok") or not local.is_file():
                         entries.append({"dev": part["dev"], "name": part.get("name", ""),
                                         "ok": False, "error": pr.get("error", "transfer failed")})
+                        prog["partitions"][idx]["status"] = "FAILED"
+                        prog["done"] = idx + 1
                         continue
                     data = local.read_bytes()
                     host = (hashlib.md5(data).hexdigest() if alg == "md5"
@@ -3501,29 +3554,27 @@ class _Handler(BaseHTTPRequestHandler):
                     match = bool(dhash) and host == dhash
                     entries.append({
                         "dev": part["dev"], "name": part.get("name", ""),
-                        "size": len(data), "file": fname,
-                        "alg": alg or "sha256",
+                        "size": len(data), "file": fname, "alg": alg or "sha256",
                         "device_hash": dhash, "host_hash": host,
                         "sha256": hashlib.sha256(data).hexdigest(),
                         "ok": match, "verified": match,
                         "error": "" if match else (
-                            "device hash tool missing - cannot prove the dump is complete"
-                            if not dhash else
-                            "device/host hash mismatch - the dump is truncated or corrupt")})
+                            "device hash tool missing - cannot prove completeness"
+                            if not dhash else "device/host hash mismatch - truncated/corrupt")})
+                    prog["partitions"][idx]["status"] = "ok" if match else (
+                        "unverified" if not dhash else "MISMATCH")
+                    prog["done"] = idx + 1
                 complete = bool(entries) and all(e.get("ok") for e in entries)
                 manifest = {"device": {"host": st.device_host, "source": st.device_source},
                             "created": stamp, "complete": complete,
-                            "method": "base64-over-shell", "partitions": entries}
+                            "method": "pull(tftp|base64)", "partitions": entries}
                 (out_dir / "manifest.json").write_text(
                     _json.dumps(manifest, indent=2), encoding="utf-8")
-                return {"ok": complete, "dir": str(out_dir),
-                        "saved": len([e for e in entries if e.get("ok")]),
-                        "total": len(entries), "manifest": manifest,
-                        "error": "" if complete else
-                        "NOT a safe restore point: a partition did not transfer or its "
-                        "device hash did not match the saved bytes (see manifest)."}
-            except Exception as e:  # noqa: BLE001
-                return {"ok": False, "error": str(e)}
+                prog.update({"running": False, "complete": complete, "current": "",
+                             "error": "" if complete else
+                             "incomplete - a partition failed or did not verify (see list)"})
+        except Exception as e:  # noqa: BLE001
+            prog.update({"running": False, "error": str(e)})
 
     def _fw_backups(self, b):
         """List this device's backups, newest first, with their complete flag."""
