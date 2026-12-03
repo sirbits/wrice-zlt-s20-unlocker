@@ -1,33 +1,29 @@
 <#
-  box2-usb-isolate.ps1 - work box 1 (Wi-Fi) and box 2 (USB-RNDIS) at the same
-  time without losing internet.
+  box2-usb-isolate.ps1 - keep box 1 (Wi-Fi) as the internet path while box 2's
+  USB-RNDIS is connected, so the PC never loses internet and both boxes can be
+  managed at once.
 
-  Plugged in over USB, box 2 exposes an RNDIS network adapter and its DHCP
-  hands the PC a default gateway. Windows then routes ALL internet traffic to
-  box 2 - which has no internet - so the whole PC goes offline. rndis-off.ps1
-  fixes that by DISABLING RNDIS, but then you cannot manage box 2 either.
+  Core guarantee: Wi-Fi's interface metric is pinned to 1, so its default route
+  always outranks box 2's RNDIS default route regardless of connect timing.
+  Additionally, any RNDIS adapter that is up is demoted (high metric + its
+  default route dropped) so no traffic is sent to box 2 (which has no internet).
 
-  This script keeps the RNDIS adapter UP (so box 2 stays reachable on its own
-  subnet, e.g. 192.168.0.1) but demotes it: Wi-Fi (box 1) is pinned as the
-  preferred default route, and the RNDIS adapter's default route is removed so
-  internet is never channelled to box 2. Both boxes are reachable at once; the
-  app already binds each box to its own link.
+  Every run appends what it did to box2-apply-log.txt next to this script.
 
-  Usage (ELEVATED PowerShell - right-click > Run as administrator):
-    powershell -ExecutionPolicy Bypass -File tools\box2-usb-isolate.ps1 -Install    # automatic: re-applies at logon and on every network/USB reconnect (recommended)
-    powershell -ExecutionPolicy Bypass -File tools\box2-usb-isolate.ps1             # apply once now
-    powershell -ExecutionPolicy Bypass -File tools\box2-usb-isolate.ps1 -Uninstall  # remove the scheduled task (leaves current metrics)
-
-  Note: DHCP re-adds box 2's default route on every reconnect, so -Install is
-  what keeps this reliable. If name resolution ever flakes while box 2 is in,
-  it is because box 2 handed out a dead DNS server; the high metric makes
-  Windows prefer Wi-Fi DNS, but you can also clear the RNDIS adapter's DNS.
+  Usage (ELEVATED PowerShell / via run-box2-isolate.cmd):
+    ... -File box2-usb-isolate.ps1 -Install    # apply now + auto re-apply at logon and on every network connect
+    ... -File box2-usb-isolate.ps1             # apply once now
+    ... -File box2-usb-isolate.ps1 -Uninstall  # remove the scheduled task
 #>
 param([switch]$Install, [switch]$Uninstall)
 
+$ErrorActionPreference = 'SilentlyContinue'
 $TaskName   = 'ZLT-Box2-USB-Isolate'
 $RndisMatch = 'RNDIS|Remote NDIS|Internet Sharing|NDIS based'
 $WifiMatch  = 'Wireless|Wi-Fi|WiFi|802\.11'
+$Log        = Join-Path $PSScriptRoot 'box2-apply-log.txt'
+
+function L($t) { ("{0}  {1}" -f (Get-Date -Format 'HH:mm:ss'), $t) | Out-File -FilePath $Log -Append -Encoding utf8 }
 
 function Test-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -36,71 +32,72 @@ function Test-Admin {
 }
 
 function Set-Links {
-    # 1) Wi-Fi (box 1) preferred for the default route -> internet.
+    $admin = Test-Admin
+    L ("----- run (admin=$admin, install=$Install, uninstall=$Uninstall) -----")
+    if (-not $admin) { L "NOT ELEVATED - metric/route changes will fail. Re-run via run-box2-isolate.cmd." }
+
+    # 1) Pin Wi-Fi metric = 1 (the guarantee). Stable adapter, survives replugs.
     $wifi = 0
-    Get-NetAdapter -ErrorAction SilentlyContinue |
-        Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -match $WifiMatch } |
-        ForEach-Object {
-            Set-NetIPInterface -InterfaceIndex $_.ifIndex -InterfaceMetric 1 -ErrorAction SilentlyContinue
-            $wifi++
-        }
-    if ($wifi -eq 0) { Write-Host 'warning: no Wi-Fi adapter is Up - connect box 1 over Wi-Fi first.' }
+    Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -match $WifiMatch } | ForEach-Object {
+        Set-NetIPInterface -InterfaceIndex $_.ifIndex -InterfaceMetric 1
+        $m = (Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4).InterfaceMetric
+        L ("Wi-Fi '{0}' (ifIndex {1}) metric set -> now {2}" -f $_.Name, $_.ifIndex, $m)
+        $wifi++
+    }
+    if ($wifi -eq 0) { L "WARNING: no Wi-Fi adapter Up - connect box 1 over Wi-Fi." }
 
-    # 2) Box 2 RNDIS kept UP, but demoted and stripped of its default route so
-    #    the PC never sends internet to it.
-    $found = 0
-    Get-NetAdapter -ErrorAction SilentlyContinue |
-        Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -match $RndisMatch } |
-        ForEach-Object {
-            $idx = $_.ifIndex
-            Set-NetIPInterface -InterfaceIndex $idx -InterfaceMetric 95 -ErrorAction SilentlyContinue
-            Get-NetRoute -InterfaceIndex $idx -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
-                Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
-            $found++
-            $ip = (Get-NetIPAddress -InterfaceIndex $idx -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-                   Select-Object -First 1 -ExpandProperty IPAddress)
-            Write-Host ("box 2 RNDIS kept up + demoted (metric 95, no default route): {0}  [PC side {1}]" -f $_.InterfaceDescription, $ip)
-        }
-    if ($found -eq 0) { Write-Host 'no RNDIS adapter present yet - plug box 2 in over USB; the scheduled task will handle it on connect.' }
+    # 2) Demote any RNDIS adapter and drop its default route.
+    $rndis = 0
+    Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -match $RndisMatch } | ForEach-Object {
+        $idx = $_.ifIndex
+        Set-NetIPInterface -InterfaceIndex $idx -InterfaceMetric 95
+        $routes = Get-NetRoute -InterfaceIndex $idx -DestinationPrefix '0.0.0.0/0'
+        $routes | Remove-NetRoute -Confirm:$false
+        $ip = (Get-NetIPAddress -InterfaceIndex $idx -AddressFamily IPv4 | Select-Object -First 1 -ExpandProperty IPAddress)
+        L ("RNDIS '{0}' (ifIndex {1}, ip {2}) demoted to metric 95, {3} default route(s) removed" -f $_.InterfaceDescription, $idx, $ip, ($routes | Measure-Object).Count)
+        $rndis++
+    }
+    if ($rndis -eq 0) { L "note: no RNDIS adapter Up right now (fine - Wi-Fi=1 still protects internet when box 2 is plugged in)." }
 
-    # 3) Show who owns the default route now (should be the Wi-Fi gateway).
-    $def = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
-           Sort-Object RouteMetric, @{e={ (Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4).InterfaceMetric }} |
-           Select-Object -First 1
-    if ($def) {
-        $da = (Get-NetAdapter -InterfaceIndex $def.ifIndex -ErrorAction SilentlyContinue).InterfaceDescription
-        Write-Host ("internet default route -> {0} via {1}" -f $da, $def.NextHop)
+    # 3) Log the resulting default route(s).
+    Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | ForEach-Object {
+        $a = (Get-NetAdapter -InterfaceIndex $_.ifIndex).InterfaceDescription
+        L ("default route: via {0} nexthop {1} routemetric {2}" -f $a, $_.NextHop, $_.RouteMetric)
     }
 }
 
 if ($Uninstall) {
-    if (-not (Test-Admin)) { Write-Error 'Run this in an ELEVATED PowerShell (Run as administrator).'; exit 1 }
-    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
-    Write-Host ("Removed scheduled task '{0}'. Current metrics/routes are left as they are; reconnect box 2 to restore its DHCP default route if you want it back." -f $TaskName)
+    if (-not (Test-Admin)) { Write-Error 'Run elevated.'; L 'uninstall attempted without admin'; exit 1 }
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+    L "scheduled task '$TaskName' unregistered"
     exit 0
 }
+
+Set-Links
 
 if ($Install) {
-    if (-not (Test-Admin)) { Write-Error 'Run this in an ELEVATED PowerShell (Run as administrator).'; exit 1 }
-    Set-Links
-    $self = $MyInvocation.MyCommand.Path
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-        -Argument ('-NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}"' -f $self)
-    $atLogon = New-ScheduledTaskTrigger -AtLogOn
-    # Re-apply whenever any network connects (NetworkProfile Operational, event 10000) -
-    # this is what catches box 2 being re-plugged and re-stamps the metric/route.
-    $cls  = Get-CimClass -Namespace root/Microsoft/Windows/TaskScheduler -ClassName MSFT_TaskEventTrigger
-    $onNet = New-CimInstance -CimClass $cls -ClientOnly
-    $onNet.Enabled = $true
-    $onNet.Subscription = '<QueryList><Query Id="0" Path="Microsoft-Windows-NetworkProfile/Operational">' +
-        '<Select Path="Microsoft-Windows-NetworkProfile/Operational">*[System[(EventID=10000)]]</Select></Query></QueryList>'
-    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $atLogon, $onNet `
-        -Principal $principal -Force | Out-Null
-    Write-Host ("Installed scheduled task '{0}' (re-applies at logon and on every network connect)." -f $TaskName)
+    if (-not (Test-Admin)) { Write-Error 'Run elevated.'; L 'install attempted without admin - task NOT created'; exit 1 }
+    try {
+        $self = Join-Path $PSScriptRoot 'box2-usb-isolate.ps1'
+        $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+            -Argument ('-NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}"' -f $self)
+        $atLogon = New-ScheduledTaskTrigger -AtLogOn
+        $cls  = Get-CimClass -Namespace root/Microsoft/Windows/TaskScheduler -ClassName MSFT_TaskEventTrigger -ErrorAction Stop
+        $onNet = New-CimInstance -CimClass $cls -ClientOnly
+        $onNet.Enabled = $true
+        $onNet.Subscription = '<QueryList><Query Id="0" Path="Microsoft-Windows-NetworkProfile/Operational">' +
+            '<Select Path="Microsoft-Windows-NetworkProfile/Operational">*[System[(EventID=10000)]]</Select></Query></QueryList>'
+        $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $atLogon, $onNet -Principal $principal -Force -ErrorAction Stop | Out-Null
+        $state = (Get-ScheduledTask -TaskName $TaskName).State
+        L ("scheduled task '$TaskName' registered OK (state $state)")
+    } catch {
+        L ("ERROR registering scheduled task: " + $_.Exception.Message)
+        # Fallback: schtasks on logon only (no event trigger) so there is still some persistence.
+        try {
+            schtasks /Create /TN $TaskName /TR ('powershell -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}"' -f $self) /SC ONLOGON /RL HIGHEST /RU SYSTEM /F | Out-Null
+            L "fallback: registered logon-only task via schtasks"
+        } catch { L ("fallback schtasks also failed: " + $_.Exception.Message) }
+    }
     exit 0
 }
-
-# default: apply once now (no admin strictly required for metric changes, but
-# removing a route and reliable operation want elevation)
-Set-Links
