@@ -59,6 +59,41 @@ unit actually reports, not assumption. Companion docs: `device-variants.md`
   of the DEMO image, not of the tooling: box1 (retail) has both, and the app
   drives those (section 9).
 
+### 2b. Boot chain, re-checked with root on the unit (2026-12-03)
+
+Read directly off box2 through a root shell, so this is the DEMO image's own
+state, not the retail dump's:
+
+- `/etc/rc.d` contains exactly `rc.iptables_filter`, `rc.l2tp_ipsec_psk`,
+  `rc.pptp`, `rc.xl2tpd`. There is NO `rc.sshd`, so `dropbear_enable=y` runs a
+  path that does not exist.
+- `/etc/rc:203` is `bootflag=$(nv get LanEnable)`, and `rc:307` starts telnetd
+  only when that is 1: `if [[ $bootflag == "1" ]]; then /sbin/start_telnetd.sh &`.
+  `start_telnetd.sh` is present and does `nv get telnetd_enable` then
+  `/usr/sbin/telnetd -p 4719`, and `/usr/sbin/telnetd` is absent, so even with
+  `telnetd_enable=y` (which the unit now reports) nothing starts.
+- `/bin/busybox` (337144 B, v1.33.1 multi-call) IS present, so the applets exist
+  on this build; the vendor wrapper that would call them is what was removed.
+- `/dropbear` (125460 B) is present and executable, with host keys in
+  `/etc/dropbear`.
+- `/etc` and `/etc/rc.d` sit on the jffs2 rootfs, mounted `ro` at boot; writing
+  either needs a remount, i.e. a box edit.
+- Long-running services: `tz_listen`, `auto_upgrade`, `goahead`. `netcwmpd` and
+  `tz_upgrade_client` are NOT running here (so the CWMP client and the LAN L2
+  upgrade listener are both idle on this unit).
+- `/yaffs` holds `apply_config.conf`, `gmac_addr`, `wifi_calibration*`,
+  `4G_signal`, `wifi_signal`, `user_passwd`, `write_sn`. Nothing boot executes
+  from it.
+- The root shell this was read through is `/tmp/busybox telnetd -l /bin/sh`
+  (pid 2998, from the earlier injection session). It is root, but it lives in
+  `/tmp`: it is NOT a software-only result and it dies at reboot.
+
+Conclusion unchanged, now proven on the unit itself: the DEMO image omits both
+vendor daemons and both boot hooks' targets, and no writable location is
+executed at boot, so a stock box2 cannot get a shell from software alone. The
+remaining routes are the injection bootstrap (then write the two vendor files),
+the vendor updater, or a retail reflash.
+
 ## 3. dropbear on box2
 
 - `/dropbear` (125460 B, v2016.74) ships in the rootfs and WORKS. Host keys live
