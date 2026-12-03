@@ -738,3 +738,20 @@ through tzextract and replayed with `tz_macwriter tz_update`, all answering
 Next: resolve `tz_macwriter`'s PLT (12-byte Thumb entries after a 20-byte
 header, 77 entries against 75 `.rel.plt`) to identify the helper the guard
 calls after the XOR, or obtain one genuine `configupdate.zip` and diff it.
+
+### 16a. Corrections from the PLT attempt
+
+The helpers the validator calls at 0x8b70 and 0x8f34 are NOT imports: `.plt`
+starts at 0x9248 and its 75 entries run 0x925c..0x95ec, so both addresses sit
+below it and are local functions of tz_macwriter. The stub form is
+`add ip, pc, #0` / `add ip, ip, #imm2` / `ldr pc, [ip, #imm3]!`, which resolves
+74 of 75 slots as `slot = (b.addr + 8) + imm2 + imm3` against `.rel.plt`; that
+mapping is only useful for calls at or above 0x925c.
+
+`tz_macwriter` with no argument removes `V3Tupdatefile` and prints only the rm
+error, and `tz_macwriter restore` printed nothing and changed no file, so there
+is no plaintext import mode to abuse.
+
+No factory or default encrypted config exists to diff: a scan of every file in
+the retail dump (581 files, 32..102400 bytes, even length) found zero that
+satisfy the validator's size formula, with or without the XOR key.
