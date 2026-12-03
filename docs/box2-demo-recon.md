@@ -266,11 +266,41 @@ execution, so it cannot drop and run a busybox/dropbear.
     goahead normalises a literal `../` and answers the dispatcher
     (`Document Error: Site or Page Not Found`). A marker uploaded this way is
     not served by the web root either (unknown paths 302 to `main.html`).
+- **Uploads DO write, and this needed no injection (2026-12-03).** The same URL
+  writes the body byte for byte when the request carries the SPA's session shape:
+  a `requests` session from `ZltClient` (its headers plus the pre-login cookie it
+  obtains from `GET_RANDOM_LOGIN`). A 4096-byte random body landed as
+  `V3Tupdatefile` with a matching md5, and a second 4096-byte body replaced it
+  with a matching md5 again. So the delivery half of the problem is solved
+  without a shell. What does not work is a bare anonymous multipart POST with a
+  fresh `requests` session: that one returns `success` and stores nothing, which
+  is what the earlier retest measured.
+- The uploaded NAME is still ignored: `probe2.bin` and `configupdate.zip` both
+  land as `V3Tupdatefile`, so this endpoint cannot target `configupdate.zip`.
 - Decisive retest (2026-12-03): two 200 KB random bodies, posted as
   `ZLT200K.bin` and `upgrade.img`, each answered `{"result":"success"}` and left
   the staging directory byte-identical (still the 64-byte placeholder, same md5)
   with no new file anywhere under `/mnt/userdata`. The handler on this build
   acknowledges and discards the body, so it is not a write primitive at all.
+- Delivery reached the appliers only as far as staging. `TZ_START_SYSTEM_UPGRADE`
+  and `TZ_START_CONFIG_UPDATE` both exist in box2's own goahead (string present,
+  and `tzextract` / `tz_macwriter` too) but both answer `{"result":"failure"}`
+  without a session, and box2's `LOGIN` still answers `result` `1`/`3` from our
+  client even with the SPA's exact body (`username`/`password` base64 of
+  `sha256(random_login + password)` from `GET_RANDOM_LOGIN`). `cmd=get_token`
+  answers `invalid cmd` on this build and `get_random_login` then began answering
+  that too, so the web layer needs a fresh look before the apply trigger can be
+  called at all. Nothing was flashed and nothing was extracted by these attempts.
+- The update package format was proved on the unit: an `openssl enc -aes256 -k
+  tzv3tkeeper -md md5` blob uploaded this way decrypts with the unit's own
+  `openssl enc -d` and passes `unzip -l`, so a package can be built and delivered.
+- Both extraction paths refuse traversal, measured: `busybox tar` prints
+  `removing leading '../'` and writes nothing outside the target directory, and
+  `/bin/unzip` is Info-ZIP, which strips `../` the same way.
+- The signature gate is real, measured on the unit's `openssl 1.1.0`: a failed
+  `rsautl -verify -out digest.txt` truncates `digest.txt` to 0 bytes, so a
+  pre-seeded `digest.txt` inside the package does not survive, and `updateit`
+  cannot be reached without a signature over the `.img`.
 - Retested from a root shell (2026-12-03): the directory held only
   `V3Tupdatefile` after every upload, and that file is a placeholder the userdata
   image ships, unchanged by four uploads of different names, types and sizes
@@ -557,13 +587,18 @@ DEMO unit; each line is what the binary or script actually contains.
    (`AT+CLAC`, then a dictionary sweep of `MYFTP*`/`ZFILE`/`ZUDISK*` in query
    form only): if a verb is exposed, AT can move a file with no daemon, no
    reboot, no shell and no web login. Cheapest unexplored lever in the family.
-2. **Prove a write before designing around one.** The web upload acks and, in our
-   measurements, stored nothing (section 5). On any new unit, upload a known blob
-   and read the staging directory back; with a shell that is `md5sum` before and
-   after, without one it is a blind guess. Do not build on "it lands at
-   V3Tupdatefile" until it is measured on the unit in front of you. The other
-   writers to look for are `netcwmpd` (needs `tr069_app_enable=1` and a reachable
-   ACS, and it is not running here) and    the L2 listener `tz_upgrade_client -i br0 -D`. Measured on box2: `tz_listen`
+2. **The staging write is solved; the apply trigger is not.** `cgi-bin/sys_update/`
+   writes `V3Tupdatefile` byte for byte from a request shaped like the SPA's
+   (a session carrying its pre-login cookie and headers), with no login and no
+   shell (section 5). What is still missing on box2 is the session that lets
+   `TZ_START_SYSTEM_UPGRADE` / `TZ_START_CONFIG_UPDATE` run: both exist in its
+   goahead and both answer `failure` without one. Re-derive `LOGIN` from
+   `/static/js/chunk-85b75b8e.js` (`user_get_token` returns `random_login`, the
+   body is `username`/`password` base64 of `sha256(random_login + password)`, and
+   writes then carry `CSRFToken = sha256(response.cookie)`); our client's flow is
+   not reproducing it yet. The other writers to look for are `netcwmpd` (needs
+   `tr069_app_enable=1` and a reachable ACS, and it is not running here) and the
+   L2 listener `tz_upgrade_client -i br0 -D`. Measured on box2: `tz_listen`
    is running (its own IPC daemon) but no `tz_upgrade_client` process exists and
    `/proc/net/packet` is empty, so no raw-socket listener is bound on this boot.
    A variant that does start one is a real LAN-side lead.
