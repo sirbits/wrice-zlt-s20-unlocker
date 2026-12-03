@@ -3059,7 +3059,7 @@ class _Handler(BaseHTTPRequestHandler):
             # bootstrap itself instead of requiring an existing shell.
             try:
                 res = shmod.bootstrap_shell(
-                    st.client(), host, source_ip=src,
+                    st.client(), host, source_ip=src, password=pw or "",
                     busybox_url="http://%s/files/busybox" % self._file_base())
                 if res.get("transport"):
                     tr = res["transport"]

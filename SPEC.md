@@ -276,3 +276,28 @@ Conclusion: injection is wired and proven as root exec; a self-bootstrapping
 telnetd on box2 is still blocked by the reboot-per-injection behaviour and the
 noexec mounts, so the single-shot variant (fetch and start in one `ids` value)
 or an ssh client that speaks sha1 kex are the next things to try.
+
+### Injection refined: one POST, and no transport without a command (2026-12-03)
+
+Measured on box2 the same day:
+
+- The handler does not pass shell operators through. `ids="1 $(a; b)"` and
+  `ids="1 $(a && b)"` answer result success and then run nothing at all (no
+  file written, no reboot either). A quoted `sh -c "a; b"` is equally dead.
+- Consecutive substitutions DO run in order: `ids="1 $(a)$(b)"` executed both
+  commands and wrote both files. That is the only chain form this handler
+  accepts, so it is what `shell.inject_steps()` emits.
+- With the fetch inside that one POST, the device did download the payload
+  (the app's HTTP server logged the GET), but it still rebooted before a
+  telnetd could answer, and /tmp is tmpfs: the reboot wipes the binary and the
+  daemon with it.
+
+So `bootstrap_shell()` is now single-shot (mount, fetch, chmod, start in one
+`ids` value, fetch first), swallows the expected connection reset, and reports
+a transport only after `id -u` came back over it (`shell._verify_shell`). On
+box2 that verification is what keeps it honest: it currently finds the unit's
+own dropbear on 8357 but cannot use it, because paramiko 5.1 will not negotiate
+that 2016 server's group14-sha1 kex, so the call reports no transport.
+
+Nothing outside volatile /tmp is written by the bootstrap and no nv key is
+touched, so a reset leaves the unit behaving exactly as it did before.
