@@ -1,0 +1,2 @@
+# vendor files are byte-exact; never let a checkout rewrite them
+payload/* -text
