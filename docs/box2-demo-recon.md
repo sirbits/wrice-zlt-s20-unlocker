@@ -8,6 +8,16 @@ DEMO/Transsion build; box1 is the retail RR21S build. Everything below is what t
 unit actually reports, not assumption. Companion docs: `device-variants.md`
 (identity, MTD map, cross-flash), `AMT.md`.
 
+> **THIS PHYSICAL UNIT IS NO LONGER STOCK (2026-12-03).** Files were INSTALLED on
+> it by us, taken from the vendor's own retail image. Section 2c lists them,
+> classifies them as installed, and gives the revert steps. None of it is a
+> stock-unit result: it needed a bootstrap shell to put the files in place.
+>
+> **NEXT AGENT: do not treat this unit as evidence for "software alone".** Keep
+> looking for a path that works on a factory unit. Section 13 lists the open
+> leads in priority order and section 12 lists what the binaries already prove,
+> including what is dead, so nothing here is re-tested from scratch.
+
 ## 1. Why TZ_CMD_SECURE_LOGIN fails on box2 (definitive)
 
 `TZ_CMD_SECURE_LOGIN` is the SPA's `device_setServer` goform
@@ -136,6 +146,33 @@ SSH on 8357 runs but does not authenticate from modern paramiko: dropbear
 2016.74 offers only legacy kex and paramiko 4 has removed
 `diffie-hellman-group14-sha1`, so `connect_ssh` fails with `no acceptable kex`.
 Telnet 4719 is the working transport (and what `discover.open_shell` picks).
+Login on 4719 is `admin/admin` and returns `uid=0(admin)`; it presents `TZ login:`
+first in a plain client, and the banner after login is the busybox ash prompt.
+
+**Classification: INSTALLED BY US, on this unit only.** It is not part of the
+firmware, not reproducible on a factory box, and not the objective. It shows what
+the DEMO image is missing and that the boot chain works once those vendor files
+exist.
+
+**Revert** (leaves the unit as it was found, apart from nv):
+
+```
+mount -o remount,rw /
+rm -f /usr/sbin/telnetd /usr/sbin/dropbear /etc/rc.d/rc.sshd
+mount -o remount,ro /
+nv set telnetd_enable=n; nv set dropbear_enable=n; nv save
+```
+
+`zlts20.onbox` has the pieces: `missing_targets()` reports what the unit's own
+boot hooks call but the build lacks, `install_file()` writes a file with a hash
+check and the remount sandwich, `unpersist_dropbear()` clears the ssh hook.
+
+**Live state after the install (2026-12-03, uptime 647 s):**
+`/usr/sbin/telnetd -p 4719` and `dropbear -p 8357` both running, started by
+`/etc/rc` and `/sbin/start_telnetd.sh` at boot with no client action;
+`telnetd_enable=y`, `dropbear_enable=y`; `/yaffs/apply_config.conf` still says
+`telnetd_enable_u="n"` yet the flags survived the reboot, so `tz_listen` did not
+re-apply that file on this boot.
 
 ## 3. dropbear on box2
 
@@ -175,9 +212,19 @@ FIRMWARE_UPLOAD / EXPORT_UPLOAD / EXPORT_TCPDUMP / REQUEST).
 - `POST /cgi-bin/sys_update/<name>` field `file` -> `{"result":"success"}`,
   authenticated, NO CSRF. The SPA `.img/.bin` + 1-30 MB checks are client-side
   only (it accepted a 59-byte blob). But `<name>` does NOT control the path: the
-  file always lands at the FIXED, persistent `/mnt/userdata/tz_upgrade_file_path/
-  V3Tupdatefile`. Staging only; the flash/apply is a separate trigger
-  (`/bin/tz_upgrade_client`, `/bin/auto_upgrade`, `/sbin/auto_upgrade_check.sh`).
+  file was reported to land at the FIXED, persistent
+  `/mnt/userdata/tz_upgrade_file_path/V3Tupdatefile`. **That is not reproduced.**
+  Measured with a root shell on 2026-12-03: the `V3Tupdatefile` there is a
+  pre-existing 64-byte userdata placeholder (md5
+  `dc6719f047e2144a264f3c820748c3f7`, mtime `Jan 1 2000`), and four uploads
+  (64 B of `Z` as `probe.bin`, a 121-byte zip as `probe.zip`, the same zip as
+  `V3Tupdatefile`, and `fw_probe.gz`) all answered `{"result":"success"}` while
+  leaving size and md5 byte-identical. The handler acks without storing the body
+  in that directory for these request shapes, so "the upload lands at
+  V3Tupdatefile" is an open question, not a fact; every note that depended on it
+  is marked. Staging only either way: the flash/apply is a separate trigger
+  (`/bin/tzextract`, `/bin/tz_upgrade_client`, `/bin/auto_upgrade`,
+  `/sbin/auto_upgrade_check.sh`).
 - A second probe landed the body at a RANDOM temp name
   `/mnt/userdata/var/cgiXXXXXX` (CGI multipart buffer). Either way: persistent
   store, not `/tmp`, not a path we choose, and never executed.
@@ -207,6 +254,12 @@ execution, so it cannot drop and run a busybox/dropbear.
     goahead normalises a literal `../` and answers the dispatcher
     (`Document Error: Site or Page Not Found`). A marker uploaded this way is
     not served by the web root either (unknown paths 302 to `main.html`).
+- Retested from a root shell (2026-12-03): the directory held only
+  `V3Tupdatefile` after every upload, and that file is a placeholder the userdata
+  image ships, unchanged by four uploads of different names, types and sizes
+  (section 5). No path to `/mnt/userdata/tz_upgrade_file_path/configupdate.zip`
+  was observed through this endpoint, which is what the config update applier
+  reads (section 12), and no traversal write was observed either.
 
 ## 5b. TR-069 is closed on this build (final)
 
@@ -354,3 +407,153 @@ MI_05 (`0x05`/`0x85`) both speak AT, `\r` terminated, drain until 400 ms idle.
 `get_token` cmd stays empty). A non-incrementing `result:"1"`/`"3"` means the
 REQUEST is malformed, not wrong credentials. See `client.py` and
 `device-variants.md`.
+
+## 11. Session log: what was established, and in which pass
+
+Earlier pass (before 2026-12-03):
+
+- AT works over USB on MI_04/MI_05 (WinUSB, or COM where the build is CDC).
+  `AT`, `AT+CGMI`, `AT+CGMM`, `AT+CGMR`, `AT+ZTELNET?` answer; `AT+ZTELNET=1`
+  is accepted but starts nothing because `/usr/sbin/telnetd` is absent.
+- The AT whitelist answers 6003 for CLAC, ZHELP, ZSHELL, ZFILE, ZFTP, ZSEC
+  writes, ZCFG, ZNV, ZNVRAM, ZUSB, ZADB, ZLOG, ZDIAG, ZPORT, ZUPGRADE, ZFOTA,
+  ZDEBUG, ZTR069, ZCWM, ZACS. `AT+ZSEC?` is read-only (`+ZSEC:0,0`).
+- `TZ_CMD_SECURE_LOGIN` and eleven naming variants return `failure`; a control
+  goform returns `success`, so the dispatcher is live and the handler is absent.
+- The SPA was pulled over RNDIS and read: the daemon switches and every goform
+  name used by both UIs came from there.
+- Port sweep of 28 ports: only 53/80/443.
+
+This pass:
+
+- Source binding decides which unit is under test: `192.168.1.178` reaches box2
+  (`/main.html`, Orange SPA), the default route reaches box1 (`/index.html`).
+  Several earlier "box2" results were really box1 until this was enforced.
+- `cgi-bin/sys_update/` accepts an invalid 64-byte body anonymously and answers
+  `success`; `fw_update/` rejects it with `failure5`. Both need POST.
+- The upload answers `success` but was not observed to store the body; see the
+  measured retraction in section 5. The name is ignored.
+- TR-069 is closed for four independent reasons (section 5b).
+- The hidden engineering pages (`/export.html`, `/export_content.html`, tool
+  password, `export_information`, `send_at_tools`) belong to the RETAIL unit.
+  box2 serves neither page. `zlts20.webtools` now drives that AT passthrough on
+  builds that have it, with USB AT as the fallback.
+- A complete retail S20_1.13.6 flash dump exists in `old/` (rootfs, userdata,
+  yaffs, imagefs, nvrofs, resource, uboot, zloader). It is the vendor source for
+  every file installed on box2 and for the boot-script facts below.
+- Boot chain on the DEMO unit, read with root: `/etc/rc.d` has no `rc.sshd`;
+  telnetd needs the absent `/usr/sbin/telnetd` and `nv LanEnable == 1`;
+  `/bin/busybox` and `/dropbear` are present; nothing under `/yaffs` or
+  `/mnt/userdata` is executed at boot.
+- Durable root installed from vendor files and proven across a reboot
+  (section 2c). Classification: INSTALLED BY US.
+
+## 12. Binary reconnaissance (strings/logic, the way goahead was read)
+
+All of these are from the retail dump in `old/`, which is the same family as the
+DEMO unit; each line is what the binary or script actually contains.
+
+- `bin/goahead`: owns every path under `/mnt/userdata/tz_upgrade_file_path/`
+  (`V3Tupdatefile`, `configupdate.zip`, `export_sys_config.bin`, `fw_*`, `pbm.db`,
+  `tcpdump.pcap`, `tz_nvshow`, `userConfig`). Handlers: `cgi-bin/sys_update/`,
+  `upload/` (runs `upload.cgi`), `fw_update/`, `export_update/`,
+  `export_tcpdump/`, `httpshare/`, all POST only. Serves
+  `export_sys_config.bin` with `Content-Disposition: attachment`. Publishes
+  generated files into the web root with `ln -sf` (`/tmp/export_information.bin`,
+  `/tmp/one_key_export1.bin`, `/tmp/at_send.log` -> `/data/send_at.html`).
+  Decrypts firmware with `openssl enc -d -aes256 -k` and a literal key
+  `Haha_Meixiang1daoba?`, and reports `failure5` when a package is rejected.
+- `bin/tz_macwriter` (`tz_macwriter tz_update`, which goahead and netcwmpd call)
+  is the CONFIG APPLIER: `mkdir %stz_config_update && unzip -q -o %s -d
+  %stz_config_update`, `mv %stz_config_update/*.conf %s`, `mv imsi.txt`, then
+  `cp -f *.png *.jpg *.gif` into the web tree, `nv set tz_update_config_state`,
+  and `apply_config` of `/yaffs/apply_config.conf`. Its input is
+  `/mnt/userdata/tz_upgrade_file_path/configupdate.zip`. It also contains
+  `send_system_cmd %s`, `system`, `popen` and the literal `telnetd -l /bin/sh`.
+- `/bin/tzextract` is a SHELL SCRIPT on the unit (2745 B, Oct 2021, present on
+  box2 as well as in the dump). It is the system-update applier and it opens with
+  `mount -o remount w /`:
+  1. `unzip -P tzv3tkeeper -t /mnt/userdata/tz_upgrade_file_path/V3Tupdatefile`;
+     if that fails, `openssl enc -d -aes256 -k tzv3tkeeper -p` onto
+     `tmp_aes_decry`, then test again.
+  2. If it is a zip: `unzip -P tzv3tkeeper $updatefile` (all entries, into the
+     staging dir), then `rm V3Tupdatefile`.
+  3. `openssl rsautl -verify -pubin -inkey /etc/rsa_public_key.pem -in
+     signature.bin -out digest.txt`, then compare the sha256 of the `*.img` in
+     the directory against the first 64 characters of that digest (and its second
+     field, for the Windows-generated variant). Mismatch: remove the payload,
+     `nv set tz_upgrade_state=error`, exit 1.
+  4. Only if it matches: `unzip -P tzv3tkeeper $updatefile updateit`,
+     `chmod +x updateit`, `./updateit $updatefile`. A `check_version` guard
+     compares `nv tz_version` with the `TOZED_VERSION` line inside `updateit`
+     unless `nv tz_account_power=1`, `nv tz_upgrade_state=tr069_update`, or
+     `nv tz_web_desc_update_switch=1`.
+  Consequences: the zip password is a hardcoded literal (`tzv3tkeeper`), so a
+  package can be BUILT, but `updateit` runs only after the RSA check passes over a
+  real `.img`, which needs the vendor's private key. The extraction is done by
+  `/bin/unzip`, which is Info-ZIP on this build (busybox here has no `unzip`
+  applet), and Info-ZIP strips leading `../` from entry names, so the bulk
+  extraction before the signature check is not a traversal write either.
+- `bin/netcwmpd` runs `tzextract > %s 2>&1 &` and
+  `mv -f //mnt/userdata/tz_upgrade_file_path/%s /%s` for a downloaded module, so
+  the TR-069 side is the other caller; it is not running on this unit.
+- `bin/goahead`'s upgrade path does `rm /mnt/userdata/tz_upgrade_file_path/*`,
+  then `tz_macwriter tz_update &` and `tzextract &`. That is what
+  `goformId=TZ_START_SYSTEM_UPGRADE` ends up calling.
+- `lib/libatext.so` (the AT extension library box2 loads): `killall -9 telnetd`
+  and `/usr/sbin/telnetd -p 4719` behind `AT+ZTELNET`, plus an FTP/FOTA module:
+  `MYFTPOPEN=`, `MYFTPGET=`, `MYFTPPUT=`, `MYFTPSIZE=`, `MYFTPCLOSE`,
+  `ext_ftpopen_req %d,%s,%s,%s,%d,%d,%d`, `zteftp_fota_reqmsg`. So the CODE for
+  AT-driven file transfer is in the family build; box2's AT table does not
+  expose it (`AT+MYFTPOPEN?`/`=?` and the rest answer 6003).
+- `bin/auto_upgrade`: curls `nv auto_upgrade_url` / `auto_upgrade_host` /
+  `port1|2` / user+pass into `V3Tupdatefile`, then runs
+  `/sbin/auto_upgrade_check.sh`. That script requires `signature.bin` verified
+  against `/etc/rsa_public_key.pem` AND `version.img` decrypted with
+  `openssl -aes256 -k tzv3tkeeper -md md5`. A crafted package is out.
+- `sbin/zte_cpe`: AT verb table and the WiFi/PPP/TR-069 glue; the scripts it
+  runs (`/sbin/ppp_updown.sh`, `/sbin/tc_tbf.sh`, `/sbin/wan_ipv4.sh`, ...) are
+  all fixed-path vendor scripts with numeric arguments, no user string.
+- `bin/flash`: MTD writer with `default_config_path=` and file read helpers, no
+  command string from input. `bin/fs_check`: mounts/attaches mtd and yaffs2 with
+  fixed arguments.
+- `etc/rc.d/rc.sshd`: `killall dropbear` then `dropbear -p ${SSH_PORT:-8357}
+  -r /etc/dropbear/dropbear_dss_host_key -r .../dropbear_rsa_host_key`. Bare
+  `dropbear`, so PATH must contain it: retail ships `/usr/sbin/dropbear`, box2
+  ships `/dropbear` only.
+
+## 13. Open leads for the next agent (priority order)
+
+1. **AT table on other variants.** The FTP/FOTA AT code exists in
+   `libatext.so` but this build answers 6003. On any new unit, enumerate first
+   (`AT+CLAC`, then a dictionary sweep of `MYFTP*`/`ZFILE`/`ZUDISK*` in query
+   form only): if a verb is exposed, AT can move a file with no daemon, no
+   reboot, no shell and no web login. Cheapest unexplored lever in the family.
+2. **Prove a write before designing around one.** The web upload acks and, in our
+   measurements, stored nothing (section 5). On any new unit, upload a known blob
+   and read the staging directory back; with a shell that is `md5sum` before and
+   after, without one it is a blind guess. Do not build on "it lands at
+   V3Tupdatefile" until it is measured on the unit in front of you. The other
+   writers to look for are `netcwmpd` (needs `tr069_app_enable=1` and a reachable
+   ACS, and it is not running here) and the L2 listener `tz_upgrade_client -i
+   br0 -D`.
+3. **`tzextract` and the signature gate (measured, not guessed).** The applier is
+   on box2; it unzips with the hardcoded password `tzv3tkeeper` and runs
+   `./updateit`, but only after `openssl rsautl -verify` against
+   `/etc/rsa_public_key.pem` matches the sha256 of the `.img`. Info-ZIP's `unzip`
+   strips `../`, so the bulk extraction that happens before the check is not a
+   traversal write. The one branch not exercised is the `check_version` guard,
+   which is skipped when `nv tz_account_power=1`; it only matters after a
+   signature, so it is not a way in by itself.
+4. **What a config package can write, if one ever reaches the applier.** It is
+   extracted into `tz_config_update`, `*.conf` is moved to `/yaffs` (becoming
+   `apply_config.conf`, which sets the daemon flags at boot) and images are copied
+   into the web tree. That is a legitimate stock-unit shape for the daemon flags,
+   but it still needs a body at `configupdate.zip`.
+5. **Updater with a real package.** `auto_upgrade` and `tzextract` are both
+   signature-gated, so only a genuine vendor package is usable. If one is
+   obtained, diff it against the dump in `old/` before touching a unit.
+6. **The shape to reuse once any write exists.** Do not repeat the manual
+   install: `onbox.missing_targets()` finds what the unit's own hooks need,
+   `install_file()` writes a vendor file with a hash check, and the nv flags make
+   the firmware start it at boot. Proven on box2 across a reboot.
