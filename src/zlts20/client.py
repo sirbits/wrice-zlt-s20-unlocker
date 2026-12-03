@@ -362,12 +362,21 @@ class ZltClient:
 
         if result == "0":
             self._logged_in = True
-            # box2 (goform family) returns the write token as the LOGIN
-            # response's `cookie`; its get_token cmd stays empty, so writes use
-            # CSRFToken=sha256(cookie). box1 instead refreshes get_token, so
-            # drop to None there and let the next write fetch it.
+            # box2 (goform family) binds the session to a cookie the CLIENT
+            # mints from the LOGIN reply: `random=sha256(cookie)`. Without it
+            # every write is refused as an anonymous request (the goform the
+            # upgrade path needs answers a bare {"result":"failure"}), which
+            # reads like a missing feature rather than a missing session.
+            # Only after that cookie is set does get_token return a real value,
+            # and writes carry CSRFToken=sha256(token).
             cookie = str(data.get("cookie", "") or "")
-            self.token = cookie if (self.secure_token and cookie) else None
+            self.token = None
+            if self.secure_token and cookie:
+                self.session.cookies.set(
+                    "random", _sha256_hex(cookie), domain=self.host
+                )
+                tok = self.get("get_token")
+                self.token = str(tok or "") or cookie
             return
         # result "3" means "locked out" on retail firmware but "wrong password"
         # on the Demo-Webs build, so don't assume: read the lock counter and let

@@ -623,3 +623,35 @@ DEMO unit; each line is what the binary or script actually contains.
    the unit's own hooks, installs what they call from `payload/`, sets only the
    matching `*_enable` flags and verifies all of it on the unit. Proven on box2
    across a reboot, and now repeatable per unit instead of per session.
+
+## 14. Web session on box2: how it is obtained
+
+The DEMO SPA logs in as `admin` with the unit's own `user_Password` from
+`/yaffs/apply_config.conf` (`x2UeUCfY` here), not `admin_Password` (`admin`,
+which is the *shell* login).
+
+Exact sequence, captured from the SPA itself through a loopback proxy that
+forwards to the unit with the USB source address bound (the browser cannot bind
+a source address, and 192.168.1.1 otherwise resolves to the Wi-Fi unit):
+
+1. `POST /reqproc/proc_post` `isTest=false&goformId=GET_RANDOM_LOGIN` ->
+   `{"random_login":"NNNNNNN"}`
+2. `POST /reqproc/proc_post` `isTest=false&username=<b64 admin>&password=<b64
+   sha256(nonce+password)>&goformId=LOGIN` ->
+   `{"result":"0","power":"3","cookie":"1702306"}`
+3. The session is a cookie the CLIENT mints: `random=<sha256(cookie)>`. Without
+   it the unit treats every later request as anonymous.
+4. With that cookie set, `GET /reqproc/proc_get?cmd=get_token` returns a real
+   token and writes carry `CSRFToken=<sha256(token)>`.
+
+Failure modes measured on this build: LOGIN with the nonce reply hashed whole
+(the old wrapper bug) or without `isTest` answers `{"result":"1"}`;
+`{"result":"3"}` is a real wrong password. After a failed LOGIN the parser
+answers `{"result":"invalid cmd"}` for about ten seconds per client IP, not per
+session, so attempts need spacing.
+
+What the session unlocks: `TZ_START_SYSTEM_UPGRADE` answers
+`{"result":"success"}` for a staged package and `tzextract` runs (staging dir
+emptied, `tz_upgrade_state=error` at the RSA gate, no reboot). Cookie-less
+requests to the same goform answer `{"result":"failure"}`, which is why the path
+looked gated by something other than a session.
