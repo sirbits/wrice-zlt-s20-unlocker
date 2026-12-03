@@ -87,6 +87,16 @@ state, not the retail dump's:
 - The root shell this was read through is `/tmp/busybox telnetd -l /bin/sh`
   (pid 2998, from the earlier injection session). It is root, but it lives in
   `/tmp`: it is NOT a software-only result and it dies at reboot.
+- `/yaffs/apply_config.conf` is the vendor's own boot config: `export
+  <key>_u="..."` lines, including `telnetd_enable_u="n"`,
+  `dropbear_enable_u="n"`, `admin_user_u="root"`, `admin_Password_u="admin"`,
+  `tozed_user_u`/`tozed_Password_u`, `tz_config_file_version_s="S20-ORG-v1.08"`
+  and lock state. `tz_listen` reads it (`apply_config ver: %s`), and it lives on
+  the writable jffs2 `/yaffs`; that is why a flag set live can read back
+  differently at boot (this unit reports `telnetd_enable=y` while the file says
+  `n`). It is the vendor-native place to make a flag stick on a build that
+  SHIPS the daemon, but writing it needs a shell first, so it gives a stock DEMO
+  unit no first execution.
 
 Conclusion unchanged, now proven on the unit itself: the DEMO image omits both
 vendor daemons and both boot hooks' targets, and no writable location is
