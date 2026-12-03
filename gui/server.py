@@ -2597,11 +2597,26 @@ class _Handler(BaseHTTPRequestHandler):
         host = self.state.device_host
         src = self.state.device_source or None
         t0 = time.time()
-        telnet = (shmod.probe_port(host, 4719, timeout=1.2, source_ip=src)
-                  or shmod.probe_port(host, 23, timeout=1.0, source_ip=src))
-        ssh = shmod.probe_port(host, 8357, timeout=1.0, source_ip=src)
-        adb = shmod.probe_port(host, 5555, timeout=1.0, source_ip=src)
-        http = shmod.probe_port(host, 80, timeout=1.0, source_ip=src)
+        # Probe every port AT ONCE, not one after another: sequential probes
+        # stacked ~5s of timeouts (worse over RNDIS, where a closed port is
+        # filtered rather than refused), which is what made the Shell page slow
+        # to appear. Parallel, it is bounded by the single slowest probe.
+        import concurrent.futures as _cf
+        _specs = {"t4719": 4719, "t23": 23, "ssh": 8357, "adb": 5555, "http": 80}
+        with _cf.ThreadPoolExecutor(max_workers=len(_specs)) as _ex:
+            _f = {k: _ex.submit(shmod.probe_port, host, port,
+                                timeout=1.2 if k == "t4719" else 1.0, source_ip=src)
+                  for k, port in _specs.items()}
+            _r = {}
+            for k, fut in _f.items():
+                try:
+                    _r[k] = fut.result()
+                except Exception:  # noqa: BLE001
+                    _r[k] = False
+        telnet = _r["t4719"] or _r["t23"]
+        ssh = _r["ssh"]
+        adb = _r["adb"]
+        http = _r["http"]
         reachable = bool(telnet or ssh or adb or http)
         rtt = int((time.time() - t0) * 1000) if reachable else None
         link = self._link_type(host)
@@ -2636,9 +2651,19 @@ class _Handler(BaseHTTPRequestHandler):
         """
         from zlts20 import discover as disc
         src = self.state.device_source
+        # cache the adapter list briefly: local_links() shells out to
+        # ipconfig/netsh, and several reads call this per page load.
+        import time as _t
+        c = getattr(self.state, "_links_cache", None)
+        if not c or (_t.time() - c[0]) > 2.0:
+            try:
+                self.state._links_cache = (_t.time(), disc.local_links())
+            except Exception:  # noqa: BLE001
+                self.state._links_cache = (_t.time(), [])
+        links = self.state._links_cache[1]
         if src:
             try:
-                for l in disc.local_links():
+                for l in links:
                     if l.get("ip") == src:
                         return l.get("kind") or None
             except Exception:  # noqa: BLE001
