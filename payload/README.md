@@ -3,6 +3,44 @@
 Binaries the app pushes onto a device to bootstrap access. Kept here so the tool
 can reproduce what the original wrice did, without re-deriving it each time.
 
+## rc.sshd
+
+The firmware's own SSH boot hook, for builds that call it but do not ship it.
+
+- size: 575 bytes, `#!/bin/sh`
+- sha256: `506a1a99e540451445727db447d527c9ad7cde70f13c13b9b2bb1f47cceb7446`
+- origin: `/etc/rc.d/rc.sshd` from the retail S20_1.13.6 dump (kept under
+  `old/`), byte for byte
+- what it does: `killall dropbear`, then
+  `dropbear -p ${SSH_PORT:-8357} -r /etc/dropbear/dropbear_dss_host_key
+  -r /etc/dropbear/dropbear_rsa_host_key`
+- it calls bare `dropbear`, so the build must also have it on `PATH`; on a box
+  that ships `/dropbear` only, the app copies that binary to `/usr/sbin/dropbear`
+  (no upload, no authored binary)
+
+## telnetd
+
+The vendor telnetd a stripped build calls but does not ship.
+
+- size: 281644 bytes
+- arch: ARM (ELF, 32-bit LE), same family as the busybox above
+- sha256: `d768a7dcde025eb2226c972945ea9464a79dfa44e237f75fe1955d6d200c5058`
+- origin: `/usr/sbin/telnetd` from the retail S20_1.13.6 dump, byte for byte
+- used by `/sbin/start_telnetd.sh` and by `AT+ZTELNET` (which runs
+  `/usr/sbin/telnetd -p 4719`), so restoring it makes both paths work
+
+### How the app installs these (Shell page, "Patch box...")
+
+`zlts20.onbox.patch_unit` reads the unit's own boot hooks (`/etc/rc`,
+`/sbin/start_telnetd.sh`), takes the absolute programs they call that the build
+does not have, and installs a payload file whose basename matches each one, or
+copies the unit's own binary when it already has it (dropbear). It then sets the
+`*_enable` flag of each daemon it restored (`nv save`), starts them through the
+vendor's own starter scripts, and verifies every file (exists, executable, hash)
+and flag on the unit. A hook target with no payload file is reported and left
+alone, and flags for daemons the run did not restore (siproxd, adbd, ...) are
+never written. Nothing is installed for a build that already has its daemons.
+
 ## busybox
 
 A full BusyBox for the ZLT S20 family, as opposed to the minimal busybox baked

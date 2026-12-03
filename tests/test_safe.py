@@ -411,6 +411,43 @@ def offline() -> None:
     assert onbox.hook_targets("") == []
     print("hook targets: PASS (program paths only, comments and data skipped)")
 
+    # -- patch plan: restore what the hooks call, flags they gate on --
+    gates = ("bootflag=$(nv get LanEnable)\n"
+             "[ \"$(nv get telnetd_enable)\" = y ] && /sbin/start_telnetd.sh &\n"
+             "[ \"$(nv get dropbear_enable)\" = y ] && /etc/rc.d/rc.sshd &\n")
+    assert onbox.hook_flags(gates) == ["LanEnable", "telnetd_enable",
+                                       "dropbear_enable"], onbox.hook_flags(gates)
+    # only daemon switches are written; unrelated state keys never are
+    assert onbox.flag_targets(onbox.hook_flags(gates)) == ["telnetd_enable",
+                                                          "dropbear_enable"]
+    payload = {"rc.sshd": "a", "telnetd": "b", "busybox": "c"}
+    plan = onbox.patch_plan({"/etc/rc": ["/etc/rc.d/rc.sshd", "/usr/sbin/dropbear"],
+                             "/sbin/start_telnetd.sh": ["/usr/sbin/telnetd"]},
+                            {"/etc/rc": gates}, payload, "/dropbear")
+    assert {t["path"]: (t["how"], t["source"]) for t in plan["targets"]} == {
+        "/etc/rc.d/rc.sshd": ("payload", "rc.sshd"),
+        "/usr/sbin/dropbear": ("copy", "/dropbear"),
+        "/usr/sbin/telnetd": ("payload", "telnetd")}, plan
+    assert plan["flags"] == ["telnetd_enable", "dropbear_enable"]
+    # a daemon the plan does not restore keeps its flag untouched
+    alone = onbox.patch_plan({"/etc/rc": ["/etc/rc.d/rc.sshd"]},
+                             {"/etc/rc": gates}, {"rc.sshd": "a"})
+    assert alone["flags"] == [], alone["flags"]
+    # dropbear is copied from the build's own binary when no payload carries it
+    plan2 = onbox.patch_plan({"/etc/rc": ["/usr/sbin/dropbear"]},
+                             {"/etc/rc": gates}, payload, "/dropbear")
+    assert plan2["targets"][0]["how"] == "copy"
+    assert plan2["targets"][0]["source"] == "/dropbear"
+    # a target with no source is reported, never invented
+    plan3 = onbox.patch_plan({"/etc/rc": ["/usr/sbin/adbd"]},
+                             {"/etc/rc": gates}, payload)
+    assert plan3["targets"][0]["how"] == "none"
+    assert plan3["targets"][0]["source"] == ""
+    # nothing missing means nothing to do
+    assert onbox.patch_plan({}, {"/etc/rc": gates}, payload)["targets"] == []
+    print("patch plan: PASS (hook flags only, payload match, on-unit copy, "
+          "unsupported reported)")
+
 
 
 

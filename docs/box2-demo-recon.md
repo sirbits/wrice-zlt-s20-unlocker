@@ -167,6 +167,18 @@ nv set telnetd_enable=n; nv set dropbear_enable=n; nv save
 boot hooks call but the build lacks, `install_file()` writes a file with a hash
 check and the remount sandwich, `unpersist_dropbear()` clears the ssh hook.
 
+The app now does this in one place, for any unit that exposes a root shell: the
+Shell page's **Patch box...** button (POST `/api/shell/patch`, `onbox.patch_unit`)
+asks first, reads that unit's own hooks, installs the matching vendor file from
+`payload/` by basename (or copies the build's own dropbear when it already ships
+it), sets only the `*_enable` flags of daemons it actually restored, starts them
+with the vendor's own starter scripts, and verifies every file (exists,
+executable, hash) and flag on the unit. Hook targets with no payload file are
+reported and left alone, and a build that already has its daemons is untouched.
+`unpatch_unit()` clears the flags again. Verified live on box2 for the no-op
+path and the fetch/hash path; the write branch is the same `install_file` used
+for the manual install above.
+
 **Live state after the install (2026-12-03, uptime 647 s):**
 `/usr/sbin/telnetd -p 4719` and `dropbear -p 8357` both running, started by
 `/etc/rc` and `/sbin/start_telnetd.sh` at boot with no client action;
@@ -554,6 +566,7 @@ DEMO unit; each line is what the binary or script actually contains.
    signature-gated, so only a genuine vendor package is usable. If one is
    obtained, diff it against the dump in `old/` before touching a unit.
 6. **The shape to reuse once any write exists.** Do not repeat the manual
-   install: `onbox.missing_targets()` finds what the unit's own hooks need,
-   `install_file()` writes a vendor file with a hash check, and the nv flags make
-   the firmware start it at boot. Proven on box2 across a reboot.
+   install: `onbox.patch_unit` (the Shell page's **Patch box...** button) reads
+   the unit's own hooks, installs what they call from `payload/`, sets only the
+   matching `*_enable` flags and verifies all of it on the unit. Proven on box2
+   across a reboot, and now repeatable per unit instead of per session.

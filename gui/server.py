@@ -9,7 +9,7 @@ Routes:
   GET  /tr069            full CWMP ACS console
   GET  /ws/tr069         WebSocket: real-time ACS state push (polling fallback)
   POST /api/login        store the device admin password for web-API ops
-  POST /api/shell/*      open/exec/raw/close/reboot/inject
+  POST /api/shell/*      open/exec/raw/close/reboot/inject/patch
   POST /api/fw/*         list/dump firmware partitions over the shell
   GET  /api/tr069/state  ACS state (JSON)
   POST /api/tr069/*      queue (every RPC) / download / connreq / clear / setacs
@@ -39,6 +39,9 @@ MAX_UPLOAD = 64 * 1024 * 1024   # a staged upload is buffered in memory
 HOST_BIND = "127.0.0.1"
 PUSH_DIR = Path(__file__).resolve().parent / "push-files"
 RECV_DIR = PUSH_DIR / "received"  # files the device uploads to us land here
+# Vendor files the app can put back on a stripped build (see onbox.patch_unit).
+# Served to the unit unchanged under /files/, hash-checked on the unit.
+PAYLOAD_DIR = Path(__file__).resolve().parent.parent / "payload"
 VENDOR_DIR = Path(__file__).resolve().parent / "web" / "vendor"
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 # Connection-request creds our ACS sets when it points a device, so the CR
@@ -464,12 +467,14 @@ background:rgba(16,20,24,.72);color:#cdd6cf;border-color:rgba(255,255,255,.14)}
 gap:14px;flex-wrap:wrap;margin:18px 0 4px}
 .tr069view .acs-head h1{margin:0}
 .tr069view .acs-head-r{display:flex;align-items:center;gap:10px;min-width:0}
+.tr069view .acs-head-r .connpill,.tr069view .acs-head-r .acs-chip{height:30px;display:inline-flex;align-items:center}
 .acs-chip{display:inline-flex;align-items:center;max-width:460px;overflow:hidden;
 text-overflow:ellipsis;white-space:nowrap;font:600 11px var(--mono);
 padding:6px 10px;border:1px solid var(--line2);background:var(--panel2);color:var(--accent2)}
-.acs-top,.acs-mid{display:grid;grid-template-columns:1fr 1fr;gap:11px;align-items:start}
+.acs-top,.acs-mid{display:grid;grid-template-columns:1fr 1fr;gap:11px;align-items:stretch}
 .acs-top>.card,.acs-mid>.card{margin:11px 0}
 @media(max-width:900px){.acs-top,.acs-mid{grid-template-columns:1fr}}
+.tr069view .fgrid .field .row>button{min-width:74px}
 /* ---- shared page header across every console view ---- */
 .view-head{display:flex;align-items:center;justify-content:space-between;
 gap:14px;flex-wrap:wrap;margin:18px 0 10px}
@@ -886,6 +891,7 @@ _SHELL = r"""<div class="wrap shellview">
 <option value="ssh">SSH</option></select></div>
 <button class="pri" id="recon" onclick="userConnect()">Reconnect</button>
 <button id="enbtn" onclick="enableShell()" title="Set the persisted daemon flag and reboot (survives future reboots)">Enable telnet (reboot)</button>
+<button id="patchbtn" onclick="patchBox()" title="Install the vendor files this firmware's boot hooks call but this build omits, then set the flags they read">Patch box...</button>
 <span class="grow"></span>
 <span id="st" class="sub" style="margin:0"></span>
 </div>
@@ -1003,6 +1009,7 @@ async function loadMethods(){try{var d=await (await fetch('/api/shell/methods'))
   if(!d.has_shell){
     document.getElementById('recon').disabled=true;
     document.getElementById('enbtn').disabled=true;
+    document.getElementById('patchbtn').disabled=true;
     document.getElementById('stype').disabled=true;
     setConn('noshell');
     term.write('\r\n\x1b[33m[shell] '+((d.no_shell_reason||'no root shell on this device')+'').replace(/[<>]/g,'')+'.\x1b[0m\r\n');
@@ -1024,6 +1031,17 @@ document.getElementById('term').addEventListener('mousedown',function(){setTimeo
 document.addEventListener('visibilitychange',function(){if(!document.hidden){
   if(!WS&&window.__hasShell!==false)userConnect();term.focus();}});
 window.addEventListener('pageshow',function(){term.focus();});
+async function patchBox(){
+  var msg='Patch this box?\n\nInstalls the vendor files this firmware\'s own boot scripts call but this build omits (telnetd, dropbear, rc.sshd), setting each path from the unit hooks rather than a model list, then sets the enable flags those hooks read and starts the daemons now.'
+    +'\n\nThe files are the vendor binaries shipped in the app payload, unchanged and hash-checked on the unit. A build that already has them is left untouched.';
+  if(!confirm(msg)){term.write('\r\n[patch] cancelled.\r\n');term.focus();return;}
+  term.write('\r\n[patch] reading this unit boot hooks and installing what is missing...\r\n');
+  var d=await post('/api/shell/patch',{});
+  (d.log||[]).forEach(function(l){term.write('  '+String(l).replace(/[<>]/g,'')+'\r\n');});
+  if(d.ok){term.write('\x1b[32m[patch] done: '+String(d.summary||'patched').replace(/[<>]/g,'')+'\x1b[0m\r\n');userConnect();}
+  else term.write('\x1b[31m[patch] failed: '+String(d.error||'unknown').replace(/[<>]/g,'')+'\x1b[0m\r\n');
+  term.focus();
+}
 function syncEnableLabel(){
   var t=document.getElementById('stype').value;
   document.getElementById('enbtn').textContent=(t==='adb'?'Enable ADB (reboot)':t==='ssh'?'Enable SSH (reboot)':'Enable telnet (reboot)');}
@@ -1089,9 +1107,10 @@ _TR069 = r"""<div class="wrap tr069view">
 <div class="acs-top">
 <div class="card">
 <div class="cardhead"><h3 style="margin:0">Point device at this ACS</h3><span class="pill">ACS</span></div>
-<div class="fgrid c3">
-<div class="field full"><label>Point device at ACS URL</label>
-<input id="seturl" placeholder="ACS URL (blank = this ACS)"></div>
+<div class="fgrid" style="margin-bottom:11px">
+<div class="field"><label>Point device at ACS URL</label>
+<input id="seturl" placeholder="ACS URL (blank = this ACS)"></div></div>
+<div class="fgrid c2">
 <div class="field"><label>Connection-request user</label><input id="cru" placeholder="auto-filled"></div>
 <div class="field"><label>Connection-request password</label><input id="crp" type="password" placeholder="auto-filled"></div></div>
 <div class="row" style="margin-top:12px">
@@ -1894,6 +1913,8 @@ class _Handler(BaseHTTPRequestHandler):
         safe = os.path.basename(unquote(name))
         fp = PUSH_DIR / safe
         if not safe or not fp.is_file():
+            fp = PAYLOAD_DIR / safe
+        if not safe or not fp.is_file():
             return self._send(404, b"no such file")
         self._send(200, fp.read_bytes(), "application/octet-stream")
 
@@ -1999,6 +2020,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._shell_reboot(b))
         elif p == "/api/shell/inject":
             self._json(self._shell_inject(b))
+        elif p == "/api/shell/patch":
+            self._json(self._shell_patch(b))
         elif p == "/api/fw/list":
             self._json(self._fw_list())
         elif p == "/api/fw/dump":
@@ -2667,6 +2690,39 @@ class _Handler(BaseHTTPRequestHandler):
                 return {"ok": True, "transport": res["transport"], "banner": banner}
             except Exception as e:  # noqa: BLE001
                 return {"ok": False, "error": str(e)}
+
+    def _shell_patch(self, b):
+        """Install the vendor files this unit's own boot hooks call but the build
+        omits, and set the flags those hooks read (onbox.patch_unit).
+
+        Only the unit's hooks decide what is installed and every byte comes from
+        payload/ unchanged, verified by hash on the unit; a build that already
+        ships its daemons is left untouched. Needs the root shell it already
+        has, so this is a repair, not another bootstrap.
+        """
+        from urllib.parse import quote
+        from zlts20 import onbox
+        try:
+            names: Dict[str, str] = {}
+            if PAYLOAD_DIR.is_dir():
+                for p in sorted(PAYLOAD_DIR.iterdir()):
+                    if p.is_file() and p.suffix.lower() != ".md":
+                        names[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
+            if not names:
+                return {"ok": False, "error": "the app has no payload files to install"}
+            sh = self._open_root_telnet()
+            try:
+                base = self._file_base()
+                return onbox.patch_unit(
+                    sh, names,
+                    lambda n: "http://%s/files/%s" % (base, quote(n)))
+            finally:
+                try:
+                    sh.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
 
     def _shell_exec(self, b):
         st = self.state

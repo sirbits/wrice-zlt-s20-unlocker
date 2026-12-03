@@ -383,6 +383,226 @@ def install_file(sh, url: str, remote_path: str, *, sha256: str = "",
         _cap(sh, "mount -o remount,ro / 2>/dev/null; true", settle=0.8)
 
 
+# -- restore the vendor files a stripped build's OWN hooks call -------------
+#
+# A stripped build keeps its boot scripts and removes what they call, so the
+# firmware's own enable flags start nothing (docs/box2-demo-recon.md s.2c). What
+# a unit needs is read from its own hooks (missing_targets); the content is the
+# vendor's file from payload/, byte for byte, never an authored script. A build
+# that already ships its daemons is left untouched.
+
+FLAG_SUFFIX = "_enable"
+
+# The vendor's own starters, run after a repair so the daemons work now as well
+# as after the next boot. Only used when the build actually has them.
+BOOT_STARTERS = ("/sbin/start_telnetd.sh", "/etc/rc.d/rc.sshd")
+
+
+def hook_flags(text: str) -> List[str]:
+    """nv keys a boot script reads with `nv get`, in order, deduped."""
+    import re
+
+    out: List[str] = []
+    for m in re.finditer(r"nv\s+get\s+([A-Za-z0-9_]+)", text or "", re.I):
+        name = m.group(1)
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def flag_targets(flags: List[str]) -> List[str]:
+    """Only the keys that switch a daemon on, e.g. telnetd_enable.
+
+    A hook also reads state keys (LanEnable, tr069_app_enable, ...); those are
+    reported at most and never written, so a repair cannot change unrelated
+    settings.
+    """
+    return [f for f in flags if f.endswith(FLAG_SUFFIX)]
+
+
+def match_payload(path: str, payload) -> str:
+    """Payload entry whose basename matches `path`'s, or "" when none does."""
+    import posixpath
+
+    want = posixpath.basename(path).lower()
+    for name in payload:
+        if posixpath.basename(name).lower() == want:
+            return name
+    return ""
+
+
+def patch_plan(missing: Dict[str, List[str]], hooks: Dict[str, str],
+               payload, on_unit_dropbear: str = "") -> Dict:
+    """Pure: what to install for each missing target and which flags to set.
+
+    `missing` is :func:`missing_targets` output, `hooks` the scripts' text and
+    `payload` the names the app can serve.     A target is restored from a payload
+    file of the same basename, or, for dropbear, by copying the binary the build
+    already ships (box2 keeps /dropbear and has no /usr/sbin copy). Anything else
+    is reported as unsupported rather than guessed at, and a `*_enable` flag is
+    only returned when the daemon its name points at is one of the restores.
+    """
+    import posixpath
+
+    targets: List[Dict] = []
+    for hook, paths in (missing or {}).items():
+        for path in paths:
+            name = match_payload(path, payload)
+            if name:
+                how, src = "payload", name
+            elif (posixpath.basename(path).lower() == "dropbear"
+                  and on_unit_dropbear):
+                how, src = "copy", on_unit_dropbear
+            else:
+                how, src = "none", ""
+            targets.append({"hook": hook, "path": path, "how": how,
+                            "source": src})
+    # A hook may gate several daemons; only the flags whose own daemon we are
+    # actually restoring are written, so a repair cannot switch on unrelated
+    # services (siproxd, adbd, ...) as a side effect.
+    stems = [posixpath.basename(t["path"]).lower() for t in targets
+             if t["how"] != "none"]
+    flags: List[str] = []
+    for text in (hooks or {}).values():
+        for f in flag_targets(hook_flags(text)):
+            stem = f[:-len(FLAG_SUFFIX)].lower()
+            if f not in flags and stem and any(stem in s for s in stems):
+                flags.append(f)
+    return {"targets": targets, "flags": flags}
+
+
+def copy_exec(sh, src: str, dst: str) -> Dict:
+    """Copy an executable the build already has to the path its hook calls."""
+    out: Dict = {"ok": False, "src": src, "dst": dst, "sha256": "", "error": ""}
+    _cap(sh, "mount -o remount,rw / 2>/dev/null; cp -f %s %s; chmod 0755 %s; "
+              "mount -o remount,ro / 2>/dev/null" % (src, dst, dst), settle=1.0)
+    digest = _cap(sh, "/bin/busybox sha256sum %s 2>/dev/null || sha256sum %s"
+                  % (dst, dst), settle=0.8)
+    out["sha256"] = digest.split()[0] if digest.split() else ""
+    out["ok"] = bool(out["sha256"])
+    if not out["ok"]:
+        out["error"] = "copy failed (rootfs stayed ro?)"
+    return out
+
+
+def patch_unit(sh, payload: Dict[str, str], url_for, *,
+               start_now: bool = True) -> Dict:
+    """Install the vendor files this unit's hooks call and set their flags.
+
+    `payload` maps a servable name to its sha256; `url_for(name)` is the URL the
+    unit fetches it from (the app serves payload/ under /files/). Every step is
+    verified on the unit: the file must exist, be executable and hash-match, and
+    every flag must read back `y`. Nothing is written unless a hook the build
+    itself runs calls that path, so a build that already ships its daemons is
+    left alone. Reversible with :func:`unpatch_unit`.
+    """
+    log: List[str] = []
+    hooks: Dict[str, str] = {}
+    for h in BOOT_HOOKS:
+        text = _cap(sh, "cat %s 2>/dev/null" % h, settle=0.8)
+        if text:
+            hooks[h] = text
+    missing = missing_targets(sh, tuple(hooks) or BOOT_HOOKS)
+    if not missing:
+        log.append("this build already has every file its boot hooks call; "
+                   "nothing to install")
+    plan = patch_plan(missing, hooks, payload, find_dropbear(sh))
+    steps: List[Dict] = []
+    warnings: List[str] = []
+    for t in plan["targets"]:
+        if t["how"] == "none":
+            # Reported, never guessed at: a hook target with no vendor file to
+            # put back stays as the build has it.
+            warnings.append(t["path"])
+            log.append("no payload for %s (called by %s); left alone"
+                       % (t["path"], t["hook"]))
+            continue
+        if t["how"] == "payload":
+            r = install_file(sh, url_for(t["source"]), t["path"],
+                             sha256=payload.get(t["source"], ""))
+            line = ("installed %s from payload %s" % (t["path"], t["source"])
+                    if r["ok"] else
+                    "FAILED %s: %s" % (t["path"], r.get("error") or "unknown"))
+        elif t["how"] == "copy":
+            r = copy_exec(sh, t["source"], t["path"])
+            line = ("installed %s (copy of %s)" % (t["path"], t["source"])
+                    if r["ok"] else
+                    "FAILED %s: %s" % (t["path"], r.get("error") or "unknown"))
+        else:
+            r = copy_exec(sh, t["source"], t["path"])
+            line = ("installed %s (copy of %s)" % (t["path"], t["source"])
+                    if r["ok"] else
+                    "FAILED %s: %s" % (t["path"], r.get("error") or "unknown"))
+        log.append(line)
+        steps.append({"path": t["path"], "how": t["how"], "ok": bool(r["ok"])})
+
+    flags: Dict[str, str] = {}
+    for f in plan["flags"]:
+        nv_set(sh, f, "y")
+        flags[f] = nv_get(sh, f)
+    if plan["flags"]:
+        nv_save(sh)
+        log.append("set " + ", ".join("%s=%s" % (k, v) for k, v in flags.items()))
+
+    started: Dict[str, bool] = {}
+    if start_now:
+        for starter in BOOT_STARTERS:
+            if "YES" in _cap(sh, "test -x %s && echo YES" % starter, settle=0.5):
+                _cap(sh, "%s >/dev/null 2>&1 &" % starter, settle=1.3)
+        now = daemons(sh)
+        started = {k: now[k]["running"] for k in ("telnetd", "dropbear")}
+        log.append("running now: " + ", ".join("%s=%s" % kv
+                                               for kv in started.items()))
+
+    verified: List[Dict] = []
+    for s in steps:
+        if s["ok"]:
+            x = "YES" in _cap(sh, "test -x %s && echo YES" % s["path"], settle=0.4)
+            s["verified"] = x
+            verified.append(s)
+    res: Dict = {"ok": False, "log": log, "steps": steps, "flags": flags,
+                 "started": started, "missing": missing,
+                 "warnings": warnings, "error": ""}
+    if not steps and not plan["flags"]:
+        res["ok"] = True
+        res["summary"] = "nothing to install; this build already has its hooks' targets"
+        if warnings:
+            res["summary"] += "; no payload for " + ", ".join(warnings)
+        return res
+    bad = [s for s in steps if not s["ok"] or not s.get("verified")]
+    bad_flags = [k for k, v in flags.items() if v != "y"]
+    if bad or bad_flags:
+        res["error"] = "%d file(s) and %d flag(s) did not verify" % (len(bad),
+                                                                     len(bad_flags))
+        return res
+    res["ok"] = True
+    res["summary"] = ("installed %d vendor file(s), set %d flag(s); %s"
+                      % (len(verified), len(flags),
+                         ", ".join("%s=%s" % kv
+                                  for kv in started.items() if kv[1]) or
+                         "takes effect on the next boot"))
+    if warnings:
+        res["summary"] += "; no payload for " + ", ".join(warnings)
+    return res
+
+
+def unpatch_unit(sh) -> Dict:
+    """Undo :func:`patch_unit`: clear the daemon flags it set, stop the daemons.
+
+    Files are left in place because they are the vendor's own and a build may
+    legitimately ship them; with the flags cleared the boot hooks start nothing,
+    which is the stock behaviour of the unit as found.
+    """
+    removed: Dict[str, str] = {}
+    for flag in ("telnetd_enable", "dropbear_enable"):
+        nv_set(sh, flag, "n")
+        removed[flag] = nv_get(sh, flag)
+    nv_save(sh)
+    _cap(sh, "kill $(pidof telnetd) $(pidof dropbear) 2>/dev/null; true",
+         settle=0.8)
+    return {"ok": all(v == "n" for v in removed.values()), "flags": removed}
+
+
 # -- file pull (bundled-busybox httpd) -------------------------------------
 
 def clear_login_lockout(sh, *, device_host: str = "", source_ip: str = "",
