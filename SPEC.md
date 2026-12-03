@@ -301,3 +301,40 @@ that 2016 server's group14-sha1 kex, so the call reports no transport.
 
 Nothing outside volatile /tmp is written by the bootstrap and no nv key is
 touched, so a reset leaves the unit behaving exactly as it did before.
+
+### Bootstrap gated, and dropbear reached with the system client (2026-12-03)
+
+The injection is now opt-in and spent once per device:
+
+- `_ensure_device_shell(injection=False)` never injects. Without the flag it
+  records "not requested" and fails with what it has.
+- `POST /api/shell/bootstrap` is the only caller that passes `injection=True`,
+  and the Shell view has a "Bootstrap (injection)" button for it, behind a
+  confirm that says the unit reboots and only /tmp is written.
+- `_State.inject_tried` is keyed by `_dev_key(host, source)`, the same identity
+  the view state uses, and is marked BEFORE the POST: one attempt per device
+  even when the attempt fails, and another box on another link gets its own.
+  Measured with the transport paths stubbed: normal request 0 injections,
+  explicit request 1, the next explicit request refused, a second device 1 more.
+
+The 8357 question, measured on both units (default route is box1, `-b
+192.168.1.178` is box2):
+
+- The peer is `dropbear_2016.74`. paramiko 5.1 offers only modern kex and fails
+  with "no acceptable kex algorithm".
+- OpenSSH 10.5 on the host still ships `diffie-hellman-group14-sha1`, so with
+  `KexAlgorithms=+diffie-hellman-group14-sha1` and `HostKeyAlgorithms=+ssh-rsa`
+  it negotiates, picks the ssh-rsa host key and reaches "Authentications that
+  can continue: publickey,password". The transport therefore works.
+- The LOGIN does not: every password tried (the admin one, admin, root, toor,
+  empty) is refused, and box2 has no `/etc/shadow` and no `root:` line in
+  `/etc/passwd`, so that dropbear has no password to check on this build. Only
+  a key would open it, and adding one would persist a change the unit did not
+  ask for, so the bootstrap does not do it.
+
+`shell.connect_ssh` now falls back to the host's OpenSSH client (`CliSshShell`)
+when paramiko refuses the kex, passing the password through `SSH_ASKPASS` in
+the environment so it never reaches a command line or disk, and binding the
+egress address with `-b` for a second unit on another link. It returns a shell
+only after `id -u` answered with a bare uid, so a denied login is reported as
+an error instead of a transport. `_verify_shell` applies the same rule.

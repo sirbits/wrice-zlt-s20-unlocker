@@ -19,8 +19,13 @@ paramiko only when it is installed.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import socket
+import subprocess
+import tempfile
+import threading
 import time
 from typing import Dict, Optional
 
@@ -239,7 +244,9 @@ def _verify_shell(host: str, port: int, transport: str, *, password: str = "",
             sh = TelnetShell(host, port=port, source_ip=source_ip)
             sh.connect(username="root", password=password or "")
         out = sh.exec("id -u", settle=1.0) or ""
-        if re.search(r"\b\d+\b", out):
+        # A bare uid, never just any digits: an error line can carry an IP.
+        lines = [ln.strip() for ln in out.replace("\r", "").split("\n") if ln.strip()]
+        if lines and lines[-1].isdigit():
             return sh
         sh.close()
     except Exception:  # noqa: BLE001 - any failure means "not usable"
@@ -673,9 +680,131 @@ class _TransportShell:
             pass
 
 
-def connect_ssh(host: str, *, port: Optional[int] = None, username: str = "root",
-                password: str = "", timeout: float = 8.0,
-                source_ip: Optional[str] = None):
+# dropbear 2016 offers diffie-hellman-group14-sha1 and ssh-rsa. paramiko 5.x
+# dropped every SHA-1 kex, so it cannot open such a peer even though the unit is
+# healthy; the system OpenSSH client still ships group14-sha1 behind a `+`.
+CLI_SSH_OPTS = (
+    "-o", "KexAlgorithms=+diffie-hellman-group14-sha1",
+    "-o", "HostKeyAlgorithms=+ssh-rsa",
+    "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa",
+    "-o", "StrictHostKeyChecking=no",
+    "-o", "UserKnownHostsFile=" + os.devnull,
+    "-o", "LogLevel=ERROR",
+    "-o", "BatchMode=no",
+    "-o", "ConnectTimeout=8",
+)
+
+
+class CliSshShell:
+    """exec() over the system OpenSSH client, for peers paramiko refuses.
+
+    The password reaches the client through SSH_ASKPASS in the environment, so
+    it is never on a command line, never in an argument and never on disk; the
+    helper script and its 0700 directory live in the system temp folder and are
+    removed on close.
+    """
+
+    def __init__(self, proc, tmpdir: str):
+        self.proc, self._tmpdir = proc, tmpdir
+        self._buf = ""
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def _pump(self) -> None:
+        try:
+            for line in self.proc.stdout:  # type: ignore[union-attr]
+                self._buf += line
+        except Exception:  # noqa: BLE001 - closed under us
+            pass
+
+    def exec(self, cmd: str = "", settle: float = 0.0) -> str:
+        p = self.proc
+        if p.poll() is not None:
+            raise RuntimeError("ssh session ended")
+        mark = "__ZLTS20END%d__" % (int(time.time() * 1000) % 10 ** 6)
+        try:
+            p.stdin.write("%s\necho %s\n" % (cmd.rstrip("\n"), mark))  # type: ignore[union-attr]
+            p.stdin.flush()  # type: ignore[union-attr]
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError("ssh session ended: %s" % e)
+        deadline = time.time() + 12.0
+        while time.time() < deadline:
+            pos = self._buf.find(mark)
+            if pos >= 0:
+                out = self._buf[:pos]
+                self._buf = self._buf[pos + len(mark):]
+                return out.strip("\r\n")
+            if p.poll() is not None and self._buf:
+                # The client exited (a refused login): do not sit out the cap.
+                break
+            time.sleep(0.02)
+        out, self._buf = self._buf, ""
+        return out.strip("\r\n")
+
+    def close(self) -> None:
+        for fn in (lambda: self.proc.kill(),
+                   lambda: shutil.rmtree(self._tmpdir, ignore_errors=True)):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def connect_ssh_cli(host: str, *, port: int = SSH_PORT, username: str = "root",
+                    password: str = "", timeout: float = 10.0,
+                    source_ip: Optional[str] = None):
+    """Open the unit's dropbear with the host's OpenSSH client.
+
+    Raises when no OpenSSH binary exists or the login is refused.
+    """
+    exe = shutil.which("ssh")
+    if not exe:
+        for cand in (r"C:/Windows/System32/OpenSSH/ssh.exe",
+                     r"C:/Program Files/Git/usr/bin/ssh.exe"):
+            if os.path.isfile(cand):
+                exe = cand
+                break
+    if not exe:
+        raise RuntimeError("no ssh client on this host")
+    tmp = tempfile.mkdtemp(prefix="zlts20-ssh-")
+    ask = os.path.join(tmp, "ask.sh")
+    with open(ask, "w", encoding="utf-8", newline="\n") as f:
+        f.write('#!/bin/sh\nprintf "%s\\n" "$ZLT_SSH_PASS"\n')
+    try:
+        os.chmod(ask, 0o700)
+    except OSError:
+        pass
+    env = dict(os.environ)
+    env.update(SSH_ASKPASS=ask.replace("\\", "/"), SSH_ASKPASS_REQUIRE="force",
+               ZLT_SSH_PASS=password or "", DISPLAY=env.get("DISPLAY") or ":0")
+    args = [exe, "-T", "-p", str(port), "-l", username, *CLI_SSH_OPTS]
+    if source_ip:
+        # -b pins the egress address, so a second unit sharing 192.168.1.1 over
+        # another link is reached on its own interface (same reason the sockets
+        # bind a source address).
+        args += ["-b", source_ip]
+    args.append(host)
+    proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, bufsize=1, env=env)
+    shell = CliSshShell(proc, tmp)
+    # The socket can be up while the login is still being refused, so a live
+    # process is not a shell: run a command and require a bare uid.
+    try:
+        probe = shell.exec("id -u")
+    except Exception as e:  # noqa: BLE001
+        shell.close()
+        raise RuntimeError("ssh login failed: %s" % e)
+    lines = [ln.strip() for ln in probe.replace("\r", "").split("\n") if ln.strip()]
+    if not lines or not lines[-1].isdigit():
+        shell.close()
+        raise RuntimeError("ssh login refused: %s"
+                           % (probe.strip().replace("\r", "")[:160] or "no uid"))
+    return shell
+
+
+def _connect_ssh_paramiko(host: str, *, port: Optional[int] = None,
+                          username: str = "root",
+                          password: str = "", timeout: float = 8.0,
+                          source_ip: Optional[str] = None):
     """Connect to the device's dropbear with legacy algorithms re-enabled.
 
     Works on box1/box2 (stock dropbear, 8357) and on a stripped unit's native
@@ -706,6 +835,28 @@ def connect_ssh(host: str, *, port: Optional[int] = None, username: str = "root"
         t.close()
         raise RuntimeError("ssh auth failed (pass --shell-pass)")
     return _TransportShell(t)
+
+
+def connect_ssh(host: str, *, port: Optional[int] = None, username: str = "root",
+                password: str = "", timeout: float = 8.0,
+                source_ip: Optional[str] = None):
+    """Open the unit's dropbear, trying paramiko then the system OpenSSH client.
+
+    paramiko handles the modern units; the CLI is what speaks a 2016
+    dropbear's group14-sha1 kex that paramiko 5.x no longer implements.
+    """
+    try:
+        return _connect_ssh_paramiko(host, port=port, username=username,
+                                     password=password, timeout=timeout,
+                                     source_ip=source_ip)
+    except Exception as e:  # noqa: BLE001
+        err = e
+    try:
+        p = port or first_open(host, SSH_PORTS, source_ip=source_ip) or SSH_PORT
+        return connect_ssh_cli(host, port=p, username=username,
+                               password=password, source_ip=source_ip)
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError("ssh: paramiko %s; openssh %s" % (err, e))
 
 
 class _ParamikoShell:

@@ -134,6 +134,11 @@ class _State:
         # Boxes (keyed like creds) whose root-shell enable was proven to fail,
         # so the shell UI stops offering a transport we cannot get.
         self.no_shell: set = set()
+        # Boxes whose one injection bootstrap was already spent. The injection
+        # reboots the unit and is the most invasive lever, so it never runs on
+        # its own: an explicit request asks for it, and it gets exactly one try
+        # per device for the life of this process.
+        self.inject_tried: set = set()
         self.lock = threading.Lock()
         self.shell = None                  # the one device shell, shared
         self.shell_transport = ""
@@ -891,6 +896,7 @@ _SHELL = r"""<div class="wrap shellview">
 <option value="ssh">SSH</option></select></div>
 <button class="pri" id="recon" onclick="userConnect()">Reconnect</button>
 <button id="enbtn" onclick="enableShell()" title="Set the persisted daemon flag and reboot (survives future reboots)">Enable telnet (reboot)</button>
+<button id="bootbtn" onclick="bootstrapBox()" title="Last resort on a build with no daemon at all: one whitelist-injection POST to start a root shell. Reboots the unit, writes only /tmp, runs once per device and only when you click this">Bootstrap (injection)</button>
 <button id="patchbtn" onclick="patchBox()" title="Install the vendor files this firmware's boot hooks call but this build omits, then set the flags they read">Patch box...</button>
 <span class="grow"></span>
 <span id="st" class="sub" style="margin:0"></span>
@@ -1031,6 +1037,16 @@ document.getElementById('term').addEventListener('mousedown',function(){setTimeo
 document.addEventListener('visibilitychange',function(){if(!document.hidden){
   if(!WS&&window.__hasShell!==false)userConnect();term.focus();}});
 window.addEventListener('pageshow',function(){term.focus();});
+async function bootstrapBox(){
+  var msg='Bootstrap this box by injection?\n\nThis is the last resort for a build with no daemon at all (no telnetd, no adbd, secure-login unimplemented). It sends ONE REMOVE_WHITE_SITE request that starts a root shell, which reboots the unit and briefly drops the link.'
+    +'\n\nIt writes only to /tmp, touches no persisted setting, and is attempted once per device in this session. A transport is reported only after a real command ran over it.';
+  if(!confirm(msg)){term.write('\r\n[bootstrap] cancelled.\r\n');term.focus();return;}
+  term.write('\r\n[bootstrap] sending the single injection...\r\n');
+  var d=await post('/api/shell/bootstrap',{});
+  if(d.ok){term.write('\x1b[32m[bootstrap] '+String(d.transport||'shell')+' up and verified\x1b[0m\r\n');userConnect();}
+  else term.write('\x1b[31m[bootstrap] failed: '+String(d.error||'unknown').replace(/[<>]/g,'')+'\x1b[0m\r\n');
+  term.focus();
+}
 async function patchBox(){
   var msg='Patch this box?\n\nInstalls the vendor files this firmware\'s own boot scripts call but this build omits (telnetd, dropbear, rc.sshd), setting each path from the unit hooks rather than a model list, then sets the enable flags those hooks read and starts the daemons now.'
     +'\n\nThe files are the vendor binaries shipped in the app payload, unchanged and hash-checked on the unit. A build that already has them is left untouched.';
@@ -2039,6 +2055,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._shell_reboot(b))
         elif p == "/api/shell/inject":
             self._json(self._shell_inject(b))
+        elif p == "/api/shell/bootstrap":
+            self._json(self._shell_bootstrap(b))
         elif p == "/api/shell/patch":
             self._json(self._shell_patch(b))
         elif p == "/api/fw/list":
@@ -3001,7 +3019,7 @@ class _Handler(BaseHTTPRequestHandler):
             shmod.probe_port(host, 80, timeout=0.6, source_ip=src)
             or shmod.probe_port(host, 4719, timeout=0.6, source_ip=src))}
 
-    def _ensure_device_shell(self):
+    def _ensure_device_shell(self, *, injection: bool = False):
         """The one shell for this device: opened on demand, then reused.
 
         Every view used to open its own telnet per operation, so the unit saw a
@@ -3009,6 +3027,10 @@ class _Handler(BaseHTTPRequestHandler):
         Unlock and the on-box ops all go through state.shell, health-checked
         before reuse. Falls back to the discovery transports (adb / ssh /
         login telnet) when telnet is not up on this unit.
+
+        `injection` is the opt-in for the whitelist-injection bootstrap: it
+        reboots the unit, so a normal shell request never triggers it, and even
+        an explicit one gets a single attempt per device.
         """
         st = self.state
         with st.shell_lock:
@@ -3052,35 +3074,55 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 err.append("discovery: %s" % e)
 
-            # Last resort: this build ships no daemon at all (DEMO new_RR_B has
-            # no telnetd, no adbd and an unimplemented TZ_CMD_SECURE_LOGIN), so
-            # push one in through the REMOVE_WHITE_SITE injection - the only
-            # exec lever such a build has. This is what lets "Patch box..."
-            # bootstrap itself instead of requiring an existing shell.
-            try:
-                res = shmod.bootstrap_shell(
-                    st.client(), host, source_ip=src, password=pw or "",
-                    busybox_url="http://%s/files/busybox" % self._file_base())
-                if res.get("transport"):
-                    tr = res["transport"]
-                    sh = shmod.open_shell(host, tr, username="root", password=pw,
-                                          source_ip=src)
-                    sh.exec("id -u", settle=0.3)
-                    st.shell, st.shell_transport = sh, tr
-                    return _SharedShell(sh, st.shell_lock)
-                err.append("injection bootstrap: %s" % res.get("error", "failed"))
-            except Exception as e:  # noqa: BLE001
-                err.append("injection bootstrap: %s" % e)
+            # Last resort, and only on request: this build ships no daemon at
+            # all (DEMO new_RR_B has no telnetd, no adbd and an unimplemented
+            # TZ_CMD_SECURE_LOGIN), so a shell has to be pushed in through the
+            # REMOVE_WHITE_SITE injection. It reboots the unit, so it runs only
+            # when the caller asked for it, once per device.
+            if not injection:
+                err.append("injection bootstrap: not requested")
+            elif _dev_key(host or "", src or "") in st.inject_tried:
+                err.append("injection bootstrap: already attempted once on this "
+                           "device")
+            else:
+                st.inject_tried.add(_dev_key(host or "", src or ""))
+                try:
+                    res = shmod.bootstrap_shell(
+                        st.client(), host, source_ip=src, password=pw or "",
+                        busybox_url="http://%s/files/busybox" % self._file_base())
+                    if res.get("transport"):
+                        tr = res["transport"]
+                        sh = shmod.open_shell(host, tr, username="root",
+                                              password=pw, source_ip=src)
+                        sh.exec("id -u", settle=0.3)
+                        st.shell, st.shell_transport = sh, tr
+                        return _SharedShell(sh, st.shell_lock)
+                    err.append("injection bootstrap: %s"
+                               % res.get("error", "failed"))
+                except Exception as e:  # noqa: BLE001
+                    err.append("injection bootstrap: %s" % e)
             raise RuntimeError("no root shell on %s (%s)"
                                % (host, "; ".join(err[-2:])))
 
-    def _open_root_telnet(self):
+    def _open_root_telnet(self, *, injection: bool = False):
         """Borrow the shared device shell - never a new telnet per operation.
 
         Callers may close() it; that is a no-op, so the session stays warm for
         the next view and the unit is not re-logged-in on every click.
         """
-        return self._ensure_device_shell()
+        return self._ensure_device_shell(injection=injection)
+
+    def _shell_bootstrap(self, b):
+        """Explicit request for the injection bootstrap; one attempt per device."""
+        try:
+            sh = self._ensure_device_shell(injection=True)
+            try:
+                sh.exec("", settle=0.2)
+            finally:
+                sh.close()
+            return {"ok": True, "transport": self.state.shell_transport}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
 
     def _fs_list(self, b):
         from zlts20 import onbox
