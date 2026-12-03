@@ -695,6 +695,126 @@ CLI_SSH_OPTS = (
 )
 
 
+def _askpass_env(password: str):
+    """Environment that lets the ssh client read the password without a tty.
+
+    The password reaches the client through SSH_ASKPASS in the environment: it
+    is never on a command line, never in an argument and never on disk. The
+    helper script and its 0700 directory live in the system temp folder and are
+    removed when the session closes.
+    """
+    tmp = tempfile.mkdtemp(prefix="zlts20-ssh-")
+    ask = os.path.join(tmp, "ask.sh")
+    with open(ask, "w", encoding="utf-8", newline="\n") as f:
+        f.write('#!/bin/sh\nprintf "%s\\n" "$ZLT_SSH_PASS"\n')
+    try:
+        os.chmod(ask, 0o700)
+    except OSError:
+        pass
+    env = dict(os.environ)
+    env.update(SSH_ASKPASS=ask.replace("\\", "/"), SSH_ASKPASS_REQUIRE="force",
+               ZLT_SSH_PASS=password or "", DISPLAY=env.get("DISPLAY") or ":0")
+    return env, tmp
+
+
+def _ssh_binary() -> Optional[str]:
+    exe = shutil.which("ssh")
+    if exe:
+        return exe
+    for cand in (r"C:/Windows/System32/OpenSSH/ssh.exe",
+                 r"C:/Program Files/Git/usr/bin/ssh.exe"):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+class CliSshPty:
+    """Raw byte stream over `ssh -tt`, for the browser terminal.
+
+    The terminal needs a pty and continuous bytes, not exec-per-command, so
+    this keeps one client process open and pipes both directions.
+    """
+
+    def __init__(self, proc, tmpdir: str):
+        self.proc, self._tmpdir = proc, tmpdir
+        self._buf = bytearray()
+        self._lock = threading.Lock()
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def _pump(self) -> None:
+        try:
+            while True:
+                b = self.proc.stdout.read(4096)  # type: ignore[union-attr]
+                if not b:
+                    break
+                with self._lock:
+                    self._buf += b
+        except Exception:  # noqa: BLE001
+            pass
+
+    def send(self, data: bytes) -> None:
+        try:
+            self.proc.stdin.write(data)  # type: ignore[union-attr]
+            self.proc.stdin.flush()  # type: ignore[union-attr]
+        except Exception:  # noqa: BLE001
+            pass
+
+    def recv(self, timeout: float = 0.5) -> bytes:
+        end = time.time() + timeout
+        while time.time() < end:
+            with self._lock:
+                if self._buf:
+                    out = bytes(self._buf)
+                    self._buf.clear()
+                    return out
+            if self.proc.poll() is not None:
+                break
+            time.sleep(0.02)
+        with self._lock:
+            out = bytes(self._buf)
+            self._buf.clear()
+        return out
+
+    def alive(self) -> bool:
+        return self.proc.poll() is None
+
+    def close(self) -> None:
+        try:
+            self.proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+        shutil.rmtree(self._tmpdir, ignore_errors=True)
+
+
+def connect_ssh_pty(host: str, *, port: int = SSH_PORT, username: str = "root",
+                    password: str = "", source_ip: Optional[str] = None,
+                    settle: float = 2.5):
+    """Open an interactive ssh session with the host's OpenSSH client.
+
+    This is what the browser terminal uses: paramiko cannot negotiate the 2016
+    dropbear's kex at all, while OpenSSH still offers group14-sha1. Raises when
+    there is no client or the login was refused before the session settled.
+    """
+    exe = _ssh_binary()
+    if not exe:
+        raise RuntimeError("no ssh client on this host")
+    env, tmp = _askpass_env(password)
+    args = [exe, "-tt", "-p", str(port), "-l", username, *CLI_SSH_OPTS,
+            "-o", "NumberOfPasswordPrompts=1"]
+    if source_ip:
+        args += ["-b", source_ip]
+    args.append(host)
+    proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, env=env)
+    pty = CliSshPty(proc, tmp)
+    time.sleep(max(0.5, settle))
+    if not pty.alive():
+        seen = pty.recv(0.2).decode("utf-8", "replace")
+        pty.close()
+        raise RuntimeError(seen.strip().replace("\r", " ")[:200] or "ssh closed")
+    return pty
+
+
 class CliSshShell:
     """exec() over the system OpenSSH client, for peers paramiko refuses.
 
@@ -756,26 +876,10 @@ def connect_ssh_cli(host: str, *, port: int = SSH_PORT, username: str = "root",
 
     Raises when no OpenSSH binary exists or the login is refused.
     """
-    exe = shutil.which("ssh")
-    if not exe:
-        for cand in (r"C:/Windows/System32/OpenSSH/ssh.exe",
-                     r"C:/Program Files/Git/usr/bin/ssh.exe"):
-            if os.path.isfile(cand):
-                exe = cand
-                break
+    exe = _ssh_binary()
     if not exe:
         raise RuntimeError("no ssh client on this host")
-    tmp = tempfile.mkdtemp(prefix="zlts20-ssh-")
-    ask = os.path.join(tmp, "ask.sh")
-    with open(ask, "w", encoding="utf-8", newline="\n") as f:
-        f.write('#!/bin/sh\nprintf "%s\\n" "$ZLT_SSH_PASS"\n')
-    try:
-        os.chmod(ask, 0o700)
-    except OSError:
-        pass
-    env = dict(os.environ)
-    env.update(SSH_ASKPASS=ask.replace("\\", "/"), SSH_ASKPASS_REQUIRE="force",
-               ZLT_SSH_PASS=password or "", DISPLAY=env.get("DISPLAY") or ":0")
+    env, tmp = _askpass_env(password)
     args = [exe, "-T", "-p", str(port), "-l", username, *CLI_SSH_OPTS]
     if source_ip:
         # -b pins the egress address, so a second unit sharing 192.168.1.1 over

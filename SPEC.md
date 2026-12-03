@@ -338,3 +338,27 @@ the environment so it never reaches a command line or disk, and binding the
 egress address with `-b` for a second unit on another link. It returns a shell
 only after `id -u` answered with a bare uid, so a denied login is reported as
 an error instead of a transport. `_verify_shell` applies the same rule.
+
+### Terminal bridge fixed: root login ladder and a real ssh client (2026-12-03)
+
+The two errors the Shell console produced came from its own bridge, which had
+drifted from the rest of the app:
+
+- The telnet branch logged in as `admin` with the stored web password only,
+  with no source-IP binding, then refused anything that was not uid 0. On box2
+  the 4719 account is admin/admin, not the web password, and the unit has to be
+  reached on its own link, so the session ended in "could not get a root shell
+  on 192.168.1.1:4719 (logged in but not root)". `_Handler._telnet_root` now
+  tries the stored password first and then the family defaults for admin and
+  root, on `state.device_source`, and requires uid 0. The same ladder backs
+  `_ensure_device_shell`, so Files/Firmware/Unlock open the same way.
+- The ssh branch called paramiko directly, which cannot negotiate dropbear
+  2016's kex at all, so every reconnect printed the same failure and the tip to
+  use telnet. It now goes through `shell.connect_ssh_pty`, the pty form of the
+  client that falls back to the host OpenSSH, and a refusal is sent as a fatal
+  frame so the browser stops reconnecting instead of looping.
+
+Measured on box2 (bind 192.168.1.178, no stored password): telnet root in 5.4s,
+`_ensure_device_shell` in 7.4s with transport telnet, a wrong stored password
+still reaches root in 11.3s, and the ssh pty refuses in 2.5s with
+"Permission denied" rather than a kex error.

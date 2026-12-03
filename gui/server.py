@@ -1658,11 +1658,13 @@ class _Handler(BaseHTTPRequestHandler):
         # If telnet is already listening, connect straight away; otherwise the
         # enable goform needs an AUTHENTICATED client, so use logged_client().
         res = {}
-        port = shmod.first_open(host, shmod.TELNET_PORTS)
+        src = self.state.device_source or None
+        port = shmod.first_open(host, shmod.TELNET_PORTS, source_ip=src)
         if not port:
             try:
                 res = shmod.enable_shell(self.state.logged_client(), host)
-                port = res.get("telnet_port") or shmod.first_open(host, shmod.TELNET_PORTS)
+                port = (res.get("telnet_port")
+                        or shmod.first_open(host, shmod.TELNET_PORTS, source_ip=src))
             except Exception as e:  # noqa: BLE001
                 wsend("\r\n[shell] enable failed (login first in the app?): %s\r\n" % e)
                 return
@@ -1676,17 +1678,13 @@ class _Handler(BaseHTTPRequestHandler):
         # keystrokes the username and the daemon then dropped the session, which
         # is exactly the endless connect/disconnect loop. A no-login busybox
         # telnetd (port 23) is unaffected: connect() returns at once, no prompt.
-        pw = self.state.password if self.state.password is not None else "admin"
+        pw = self.state.password if self.state.password is not None else ""
         ts = None
         try:
-            ts = shmod.TelnetShell(host, port=port, timeout=8.0)
-            ts.connect(username="admin", password=pw)
+            ts = self._telnet_root(host, port, pw)
             dev = ts.sock
             if dev is None:
                 raise OSError("no socket after login")
-            if "0" not in ts.exec("id -u", settle=0.6):
-                raise RuntimeError("logged in but not root - set the router "
-                                   "password in the app, or use ADB")
         except Exception as e:  # noqa: BLE001
             wsend("\x01" + json.dumps({"fatal": True,
                                        "message": "login failed: %s" % e}))
@@ -1859,65 +1857,64 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 pass
 
-    def _ws_ssh(self, wsock, send_lock, wsend, host):
-        """Bridge xterm to the device's dropbear SSH (8357) via paramiko."""
-        try:
-            import paramiko
-        except Exception:  # noqa: BLE001
-            wsend("\r\n[ssh] paramiko is not installed; use the telnet shell.\r\n")
-            return
-        port = shmod.first_open(host, shmod.SSH_PORTS) or shmod.SSH_PORT
-        pw = self.state.password or ""
-        cli = None
-        try:
-            sock = socket.create_connection((host, port), timeout=8)
-            # Old dropbear offers only legacy SHA-1 kex / host keys / ciphers that
-            # modern paramiko disables by default; re-enable them before the client
-            # starts so negotiation can succeed. disabled_algorithms={} lifts the
-            # hard blocks; then prefer the legacy names, but only the ones THIS
-            # paramiko actually implements (assigning an unknown name raises and
-            # would otherwise wipe the whole attempt).
-            try:
-                t = paramiko.Transport(sock, disabled_algorithms={})
-            except TypeError:  # very old paramiko: no disabled_algorithms kw
-                t = paramiko.Transport(sock)
+    def _telnet_root(self, host, port, pw):
+        """Log in on a stock telnetd and insist on uid 0.
 
-            def _prefer(attr, names):
-                # Prepend each legacy algo one at a time. paramiko's setter
-                # validates the WHOLE list and raises on any name it does not
-                # implement, wiping the attempt; doing them individually keeps
-                # whichever names this paramiko build actually supports.
-                try:
-                    so = t.get_security_options()
-                except Exception:  # noqa: BLE001
-                    return
-                for n in reversed(names):
-                    try:
-                        cur = list(getattr(so, attr))
-                        if n not in cur:
-                            setattr(so, attr, tuple([n] + cur))
-                    except Exception:  # noqa: BLE001
-                        pass
-            _prefer("kex", ["diffie-hellman-group14-sha1",
-                            "diffie-hellman-group-exchange-sha1",
-                            "diffie-hellman-group1-sha1"])
-            _prefer("key_types", ["ssh-rsa", "ssh-dss"])
-            _prefer("ciphers", ["aes128-ctr", "aes128-cbc", "3des-cbc"])
-            _prefer("digests", ["hmac-sha1", "hmac-sha2-256"])
-            t.start_client(timeout=10)
-            t.auth_password("root", pw)
-            chan = t.open_session(timeout=8)
-            chan.get_pty(term="xterm")
-            chan.invoke_shell()
-            chan.settimeout(0.5)
-            cli = t
-        except Exception as e:  # noqa: BLE001
-            wsend("\r\n[ssh] connect %s:%d failed: %s\r\n" % (host, port, e))
-            wsend("[ssh] tip: this build's dropbear is old; telnet (4719) is the reliable path.\r\n")
+        The 4719 login is the unit's own account, which on several builds is NOT
+        the web password, so the stored password is tried for admin and root
+        first and the family defaults after it, on this device's own link. A
+        login that works but is not root is rejected here instead of being
+        handed to the terminal, where every command would fail.
+        """
+        src = self.state.device_source or None
+        # Family default first when nothing was stored (the 4719 login is
+        # admin/admin on these builds); a stored password always wins. A wrong
+        # guess costs a login timeout, so the order matters for a fast open.
+        pws = ([pw] if pw else []) + ["admin", "", "root"]
+        cands = []
+        for user in ("admin", "root"):
+            for p in pws:
+                if (user, p) not in cands:
+                    cands.append((user, p))
+        errs = []
+        for user, p in cands:
+            ts = None
             try:
-                sock.close()
+                ts = shmod.TelnetShell(host, port=port, timeout=5.0, source_ip=src)
+                ts.connect(username=user, password=p)
+                if "0" in ts.exec("id -u", settle=0.6).split():
+                    return ts
+                errs.append("%s/%s: not root" % (user, p or "(empty)"))
+            except Exception as e:  # noqa: BLE001
+                errs.append("%s/%s: %s" % (user, p or "(empty)", e))
+            try:
+                if ts:
+                    ts.close()
             except Exception:  # noqa: BLE001
                 pass
+        raise RuntimeError("no root login on %d (%s)"
+                          % (port, "; ".join(errs[-3:])))
+
+    def _ws_ssh(self, wsock, send_lock, wsend, host):
+        """Bridge xterm to the device's dropbear through the ssh client layer.
+
+        Not paramiko directly: a 2016 dropbear only offers SHA-1 kex, which
+        paramiko 5.x no longer ships, so that path could never connect. The
+        client layer tries paramiko, then the host OpenSSH client, which still
+        negotiates group14-sha1. A refusal is final here (fatal), so the browser
+        stops its reconnect loop instead of repeating the same failure.
+        """
+        src = self.state.device_source or None
+        port = (shmod.first_open(host, shmod.SSH_PORTS, source_ip=src)
+                or shmod.SSH_PORT)
+        pw = self.state.password or ""
+        try:
+            pty = shmod.connect_ssh_pty(host, port=port, password=pw, source_ip=src)
+        except Exception as e:  # noqa: BLE001
+            wsend("\x01" + json.dumps({
+                "fatal": True,
+                "message": "ssh %s:%d: %s" % (host, port,
+                                               str(e).replace("\r", " ")[:240])}))
             return
         wsend("\r\n[ssh] connected %s:%d (dropbear)\r\n" % (host, port))
         stop = threading.Event()
@@ -1925,17 +1922,11 @@ class _Handler(BaseHTTPRequestHandler):
         def pump():
             try:
                 while not stop.is_set():
-                    try:
-                        data = chan.recv(4096)
-                    except socket.timeout:
-                        if chan.closed:
-                            break
-                        continue
-                    except Exception:  # noqa: BLE001
+                    data = pty.recv(0.5)
+                    if data:
+                        wsend(data)
+                    elif not pty.alive():
                         break
-                    if not data:
-                        break
-                    wsend(data)
             finally:
                 stop.set()
                 wsend("\r\n[ssh] session closed\r\n")
@@ -1959,13 +1950,13 @@ class _Handler(BaseHTTPRequestHandler):
                     break
                 if op in (0x0, 0x1, 0x2) and payload:
                     try:
-                        chan.send(payload)
+                        pty.send(payload)
                     except Exception:  # noqa: BLE001
                         break
         finally:
             stop.set()
             try:
-                cli.close()
+                pty.close()
             except Exception:  # noqa: BLE001
                 pass
 
@@ -3082,14 +3073,12 @@ class _Handler(BaseHTTPRequestHandler):
             port = shmod.first_open(host, shmod.TELNET_PORTS, source_ip=src)
             if port:
                 try:
-                    sh = shmod.open_shell(host, "telnet", username="admin",
-                                          password=pw, source_ip=src)
-                    sh.exec("", settle=0.3)
-                    if "0" in sh.exec("id -u", settle=0.6):
-                        st.shell, st.shell_transport = sh, "telnet"
-                        return _SharedShell(sh, st.shell_lock)
-                    err.append("telnet %d: logged in but not root" % port)
-                    sh.close()
+                    # Same login ladder as the terminal: the stored web password
+                    # is not always the box's shell account, and a login that is
+                    # not root is worse than none here.
+                    sh = self._telnet_root(host, port, pw or "")
+                    st.shell, st.shell_transport = sh, "telnet"
+                    return _SharedShell(sh, st.shell_lock)
                 except Exception as e:  # noqa: BLE001
                     err.append("telnet %d: %s" % (port, e))
             try:
