@@ -384,3 +384,20 @@ the ssh branch with a fake ssh client.
 
 Note for anyone testing: the app process holds the code it started with, so a
 running window keeps the previous behaviour until it is restarted.
+
+### A client that walks away is not a crash (2026-12-03)
+
+The console logged a full traceback when a browser tab closed while a request
+was still being answered (a push waits on the unit's own download), then the
+response write hit WinError 10053. Nothing had failed; the peer was gone.
+
+- `_Handler._send` tolerates a reset or broken pipe on the write, marks the
+  connection closed, and returns instead of raising.
+- `_ExclusiveServer.handle_error` drops the same family (10053/10054 and
+  timeouts) from the per-request log. It lives on the server because
+  socketserver reports a request-thread exception through the server object,
+  not the handler; a handler-level override is never called.
+
+Verified against a live server: four clients that reset right after sending a
+request and one that resets mid-body now log nothing, and the next request is
+still served normally.

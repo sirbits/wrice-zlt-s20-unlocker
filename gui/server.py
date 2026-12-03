@@ -1514,14 +1514,6 @@ class _Handler(BaseHTTPRequestHandler):
             # server fault, so it must not surface as a traceback.
             self.close_connection = True
 
-    def handle_error(self, request, client_address):
-        """A client that walked away is normal; anything else still reports."""
-        import sys
-        if isinstance(sys.exc_info()[1],
-                      (BrokenPipeError, ConnectionAbortedError,
-                       ConnectionResetError, TimeoutError)):
-            return
-        super().handle_error(request, client_address)
 
     def _json(self, obj, code=200):
         self._send(code, json.dumps(obj).encode("utf-8"), "application/json")
@@ -3817,6 +3809,21 @@ class _ExclusiveServer(ThreadingHTTPServer):
 
     allow_reuse_address = False
     daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        """A client that walked away is normal; anything else still reports.
+
+        socketserver logs every exception from a request thread here, so a
+        closed tab or a browser that gave up on a slow device operation would
+        print a full traceback and look like the server crashed. It did not: the
+        connection simply ended. Real faults still go to the default handler.
+        """
+        import sys
+        if isinstance(sys.exc_info()[1],
+                      (BrokenPipeError, ConnectionAbortedError,
+                       ConnectionResetError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
 
 
 class MgmtServer:
