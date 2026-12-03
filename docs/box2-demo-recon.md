@@ -700,3 +700,41 @@ Two gates remain, both crypto, neither auth:
 
 Nothing from these tests persisted: staging is empty, no nv flag was written,
 `apply_config.conf` is unchanged, and no applier process is left running.
+
+## 16. The config body: what the guard expects, and what it rejects
+
+`libtozed.so` keeps symbols, so the validator is readable. Both relevant
+functions are Thumb and can be dumped with capstone plus pyelftools (pyelftools
+and capstone installed locally; the unit has no binutils).
+
+`util_check_if_config_file_is_valid(path)` reads the whole file, refuses it
+above 0x19000 bytes, runs `util_encrypt_file_content` over the buffer in place,
+then takes the FIRST FOUR BYTES as a big-endian length N and requires
+
+    file size == ((N + 1) & ~1) + 6
+
+so a valid body is `[BE32 N][N bytes][2 bytes]` and must total an even length.
+The payload is then handed on as plaintext, which is why the guard is reported
+as a checksum: the remaining test sits behind `util_check_if_config_file_is_valid`
+and a second helper whose import could not be resolved without a PLT reader.
+
+`util_encrypt_file_content` is an 8-byte repeating XOR over the buffer
+(key `89 ef de bc 9a f8 78 89`), read from the literal pool at 0x1bdea.
+
+Ruled out on box2 as `tzupdate_config.conf` for the config goform, each staged
+through tzextract and replayed with `tz_macwriter tz_update`, all answering
+`encry config file check sum FAIL` with `/yaffs/apply_config.conf` unchanged
+(md5 `fedc93ad...`):
+
+* plain text apply_config.conf;
+* AES-256/CBC with `E=m*c^2_v3t` (the package key);
+* XOR(key) over the plain text only;
+* BE32 length + payload + two zero bytes, not XOR-ed;
+* the same with the payload padded to even length;
+* the same XOR-ed, both with a zero trailer and with a trailer that makes the
+  ones-complement checksum of the plaintext zero;
+* XOR-ed with a trailer solved so the checksum of the STORED bytes is zero.
+
+Next: resolve `tz_macwriter`'s PLT (12-byte Thumb entries after a 20-byte
+header, 77 entries against 75 `.rel.plt`) to identify the helper the guard
+calls after the XOR, or obtain one genuine `configupdate.zip` and diff it.
