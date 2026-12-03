@@ -313,6 +313,37 @@ def offline() -> None:
     assert r["ok"] and r["before"] == 5 and r["after"] == 0, r
     assert fake.store["psw_fail_num_str"] == "0", fake.store
     print("lockout: PASS (anonymous read, nv reset 5 -> 0)")
+    # -- AT shell-start enumeration: prefer the box's own advertised verbs --
+    from zlts20 import atusb
+    saved_send = atusb.send
+    try:
+        # A build that answers AT+CLAC: the plan is the advertised verbs that
+        # start a shell, in SHELL_VERBS order (ZTELNET first). A non-shell verb
+        # (CGMR) and a shell verb the box does not list (ZSSHD) are excluded.
+        def clac_send(channel, command, **kw):
+            if command == "AT+CLAC":
+                return "\r\n".join(["AT+CLAC", "+CGMR", "+ZTELNET", "+ZADBD", "OK"])
+            return "OK"
+        atusb.send = clac_send
+        assert atusb.list_at_commands({}) == ["CGMR", "ZTELNET", "ZADBD"]
+        plan = atusb.shell_start_plan({})
+        assert [c for c, _ in plan] == ["AT+ZTELNET=1", "AT+ZADBD=1"], plan
+        assert plan[0][1] == (4719, 23), plan[0]   # ZTELNET keeps its ports
+
+        # A build with no CLAC (answers +CME ERROR): sweep the whole known set,
+        # still ZTELNET-first, so the proven verb is tried before the rest.
+        def nocla_send(channel, command, **kw):
+            if command == "AT+CLAC":
+                return "+CME ERROR: 4\r\n"
+            return "OK"
+        atusb.send = nocla_send
+        assert atusb.list_at_commands({}) == []
+        swept = [c for c, _ in atusb.shell_start_plan({})]
+        assert swept == ["AT+%s=1" % v for v, _ in atusb.SHELL_VERBS], swept
+        assert swept[0] == "AT+ZTELNET=1", swept
+    finally:
+        atusb.send = saved_send
+    print("at enum: PASS (CLAC-advertised plan, ZTELNET-first sweep fallback)")
 
 
 
