@@ -1680,21 +1680,49 @@ class _Handler(BaseHTTPRequestHandler):
         # telnetd (port 23) is unaffected: connect() returns at once, no prompt.
         pw = self.state.password if self.state.password is not None else ""
         ts = None
-        try:
-            ts = self._telnet_root(host, port, pw)
-            dev = ts.sock
-            if dev is None:
-                raise OSError("no socket after login")
-        except Exception as e:  # noqa: BLE001
-            wsend("\x01" + json.dumps({"fatal": True,
-                                       "message": "login failed: %s" % e}))
-            wsend("\r\n[shell] could not get a root shell on %s:%d (%s).\r\n"
-                  % (host, port, e))
+        last = None
+        frame_buf = bytearray()
+        wsock.settimeout(1.0)
+        # Automatic ladder first; when it cannot find a root login, ASK, so a
+        # password the app does not have is typed here instead of the session
+        # being refused. Two prompts at most, then it is a real failure.
+        for attempt in range(3):
             try:
-                if ts:
-                    ts.close()
+                ts = self._telnet_root(host, port, pw)
+                break
+            except Exception as e:  # noqa: BLE001
+                last = e
+            if attempt == 2:
+                break
+            if attempt == 0:
+                wsend("\r\n[shell] %s\r\n" % last)
+            typed = self._ws_ask(
+                wsock, wsend, frame_buf,
+                "[shell] password for %s (blank = none): " % host)
+            if typed is None:
+                return
+            pw = typed
+            if pw:
+                # Keep it for this box only, keyed by host and link.
+                self.state.password = pw
+                try:
+                    self.state.remember_creds()
+                except Exception:  # noqa: BLE001
+                    pass
+        if ts is None:
+            wsend("\x01" + json.dumps({"fatal": True,
+                                       "message": "login failed: %s" % last}))
+            wsend("\r\n[shell] no root login on %s:%d (%s)\r\n"
+                  % (host, port, last))
+            return
+        dev = ts.sock
+        if dev is None:
+            try:
+                ts.close()
             except Exception:  # noqa: BLE001
                 pass
+            wsend("\x01" + json.dumps({"fatal": True,
+                                       "message": "no socket after login"}))
             return
         wsend("\r\n[shell] connected %s:%d (telnet, root - session kept open)\r\n"
               % (host, port))
@@ -1731,7 +1759,7 @@ class _Handler(BaseHTTPRequestHandler):
         reader.start()
 
         wsock.settimeout(1.0)
-        buf = bytearray()
+        buf = frame_buf   # keeps anything typed while the login was settling
         try:
             while not stop.is_set():
                 frame = _ws_recv_frame(wsock, buf)
@@ -1857,6 +1885,50 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 pass
 
+    def _ws_ask(self, wsock, wsend, buf, prompt):
+        """Ask for one line in the terminal and return it (None if closed).
+
+        Not echoed: the console keeps a session buffer that is restored on the
+        next visit, so echoing a password would leave it in scrollback. The
+        caller decides what to do with the answer; nothing is stored here.
+        """
+        wsend(prompt)
+        line = bytearray()
+        deadline = time.time() + 300.0
+        wsock.settimeout(1.0)
+        while time.time() < deadline:
+            try:
+                frame = _ws_recv_frame(wsock, buf)
+            except OSError:
+                return None
+            if frame is None:
+                continue
+            op, payload = frame
+            if op == 0x8:
+                return None
+            if op == 0x9:
+                continue
+            if op not in (0x0, 0x1, 0x2) or not payload:
+                continue
+            text = payload.decode("utf-8", "replace") \
+                if isinstance(payload, (bytes, bytearray)) else str(payload)
+            for ch in text:
+                if ch in "\r\n":
+                    wsend("\r\n")
+                    return line.decode("utf-8", "replace")
+                if ch == "\x03":  # Ctrl-C cancels the prompt
+                    wsend("^C\r\n")
+                    return ""
+                if ch in ("\x7f", "\b"):
+                    if line:
+                        line.pop()
+                        wsend("\b \b")
+                    continue
+                line += ch.encode("utf-8", "replace")
+                wsend("*")
+        wsend("\r\n[shell] no answer, giving up\r\n")
+        return None
+
     def _telnet_root(self, host, port, pw):
         """Log in on a stock telnetd and insist on uid 0.
 
@@ -1908,13 +1980,38 @@ class _Handler(BaseHTTPRequestHandler):
         port = (shmod.first_open(host, shmod.SSH_PORTS, source_ip=src)
                 or shmod.SSH_PORT)
         pw = self.state.password or ""
-        try:
-            pty = shmod.connect_ssh_pty(host, port=port, password=pw, source_ip=src)
-        except Exception as e:  # noqa: BLE001
+        pty = None
+        last = None
+        frame_buf = bytearray()
+        wsock.settimeout(1.0)
+        for attempt in range(3):
+            try:
+                pty = shmod.connect_ssh_pty(host, port=port, password=pw,
+                                            source_ip=src)
+                break
+            except Exception as e:  # noqa: BLE001
+                last = e
+            if attempt == 2:
+                break
+            if attempt == 0:
+                wsend("\r\n[ssh] %s\r\n" % str(last).replace("\r", " ")[:240])
+            typed = self._ws_ask(
+                wsock, wsend, frame_buf,
+                "[ssh] password for %s (blank = none): " % host)
+            if typed is None:
+                return
+            pw = typed
+            if pw:
+                self.state.password = pw
+                try:
+                    self.state.remember_creds()
+                except Exception:  # noqa: BLE001
+                    pass
+        if pty is None:
             wsend("\x01" + json.dumps({
                 "fatal": True,
-                "message": "ssh %s:%d: %s" % (host, port,
-                                               str(e).replace("\r", " ")[:240])}))
+                "message": "ssh %s:%d: %s" % (
+                    host, port, str(last).replace("\r", " ")[:240])}))
             return
         wsend("\r\n[ssh] connected %s:%d (dropbear)\r\n" % (host, port))
         stop = threading.Event()
@@ -1939,7 +2036,7 @@ class _Handler(BaseHTTPRequestHandler):
         reader = threading.Thread(target=pump, daemon=True)
         reader.start()
         wsock.settimeout(1.0)
-        buf = bytearray()
+        buf = frame_buf   # keeps anything typed while the login was settling
         try:
             while not stop.is_set():
                 frame = _ws_recv_frame(wsock, buf)

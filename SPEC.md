@@ -362,3 +362,25 @@ Measured on box2 (bind 192.168.1.178, no stored password): telnet root in 5.4s,
 `_ensure_device_shell` in 7.4s with transport telnet, a wrong stored password
 still reaches root in 11.3s, and the ssh pty refuses in 2.5s with
 "Permission denied" rather than a kex error.
+
+### The shell asks for the password (2026-12-03)
+
+A root login the app cannot work out is no longer a dead end. Both terminal
+transports run the automatic ladder first, and when it fails they prompt in
+the terminal itself, so the password is typed where it is needed:
+
+- telnet: the prompt appears after the ladder's own error, two prompts at most,
+  then a real failure frame. Typing it once is enough to open the session.
+- ssh: same, and the typed password is passed to `connect_ssh_pty`, which is
+  what gets past dropbear 2016 once a password exists for it.
+- A password entered this way is masked on screen (never echoed, so it does not
+  land in the console's restored scrollback), kept in memory for that device
+  only, keyed by host and link, and saved with the rest of that box's creds.
+
+Verified through the real WebSocket handler with a fake device login: the
+prompt appears, a wrong entry prompts again, the right one connects, the
+password is remembered, and device output is relayed to the terminal. Same for
+the ssh branch with a fake ssh client.
+
+Note for anyone testing: the app process holds the code it started with, so a
+running window keeps the previous behaviour until it is restarted.
