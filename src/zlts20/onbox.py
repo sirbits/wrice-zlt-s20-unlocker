@@ -216,6 +216,173 @@ def start_dropbear(sh, port: int = 22) -> Dict:
     return out
 
 
+# -- persist dropbear across reboot (clean, native boot hook) --------------
+
+RC_SSHD = "/etc/rc.d/rc.sshd"
+DROPBEAR_ENABLE_NV = "dropbear_enable"
+
+
+def persist_dropbear(sh, port: int = 22, *, host_key: str =
+                     "/etc/dropbear/dropbear_rsa_host_key") -> Dict:
+    """Make the unit start its OWN dropbear on every boot, no re-injection.
+
+    Stock box2 (DEMO new_RR_B) ships the firmware boot hook
+    (``/etc/rc`` ~l.308: ``[ "$(nv get dropbear_enable)" = y ] &&
+    /etc/rc.d/rc.sshd &``) but NOT the ``rc.sshd`` it calls, so flipping the
+    nv flag alone does nothing (docs/box2-demo-recon.md s.2). This writes that
+    one missing vendor file to flash and sets the flag, so from the next boot
+    the firmware's own hook launches the native ``/dropbear`` - a clean,
+    persistent SSH with no injection and no upload after the one bootstrap
+    shell used to call this. Reverse with ``unpersist_dropbear``.
+
+    Needs a root shell (however obtained: the bootstrap). Rootfs is ``ro`` at
+    boot but remounts ``rw`` (recon s.4); we remount, write, chmod, go ``ro``.
+    Returns {"ok","rc_sshd","dropbear","nv","persisted","error"}.
+    """
+    out: Dict = {"ok": False, "rc_sshd": RC_SSHD, "dropbear": "",
+                 "nv": "", "persisted": False, "error": ""}
+    db = find_dropbear(sh)
+    if not db:
+        out["error"] = ("this build ships no dropbear (probed %s)"
+                        % ", ".join(DROPBEAR_BINS))
+        return out
+    out["dropbear"] = db
+    script = (
+        "#!/bin/sh\n"
+        "# zlts20: start the firmware's own dropbear at boot (no injection)\n"
+        "%s -p %d -r %s -P /tmp/dropbear.pid &\n" % (db, int(port), host_key)
+    )
+    _cap(sh, "mount -o remount,rw / 2>/dev/null; mkdir -p /etc/rc.d", settle=0.8)
+    _cap(sh, "cat > %s <<'ZLTS20_EOF'\n%sZLTS20_EOF" % (RC_SSHD, script),
+         settle=0.8)
+    _cap(sh, "chmod 0755 %s; mount -o remount,ro / 2>/dev/null" % RC_SSHD,
+         settle=0.8)
+    present = "YES" in _cap(sh, "test -x %s && echo YES" % RC_SSHD, settle=0.5)
+    nv_set(sh, DROPBEAR_ENABLE_NV, "y")
+    nv_save(sh)
+    flag = nv_get(sh, DROPBEAR_ENABLE_NV)
+    out["nv"] = flag
+    out["persisted"] = present and flag == "y"
+    out["ok"] = out["persisted"]
+    if not present:
+        out["error"] = "rc.sshd not written (rootfs stayed ro?)"
+    elif flag != "y":
+        out["error"] = "dropbear_enable not set (nv save failed?)"
+    return out
+
+
+def unpersist_dropbear(sh) -> Dict:
+    """Undo persist_dropbear: remove rc.sshd and clear the nv flag.
+
+    Returns the unit to stock w.r.t. the boot hook (the native /dropbear
+    binary is the firmware's own and is left in place). A running dropbear is
+    not killed here; reboot or kill its pid to close the port.
+    """
+    _cap(sh, "mount -o remount,rw / 2>/dev/null; rm -f %s; "
+         "mount -o remount,ro / 2>/dev/null" % RC_SSHD, settle=0.8)
+    nv_set(sh, DROPBEAR_ENABLE_NV, "n")
+    nv_save(sh)
+    gone = "NO" in _cap(sh, "test -e %s && echo YES || echo NO" % RC_SSHD,
+                        settle=0.5)
+    return {"ok": gone, "rc_sshd": RC_SSHD,
+            "nv": nv_get(sh, DROPBEAR_ENABLE_NV), "removed": gone}
+
+
+# -- what the unit's OWN boot hooks need but the build does not ship ------
+#
+# A stripped build keeps its boot scripts and removes what they call: box2's
+# /etc/rc calls /etc/rc.d/rc.sshd and /sbin/start_telnetd.sh calls
+# /usr/sbin/telnetd, and neither target exists. Nothing is hardcoded here about
+# which paths those are: the scripts are read and the absolute executables they
+# reference are tested on the unit, so a variant that boots its daemons from
+# other paths reports those paths instead.
+
+BOOT_HOOKS = ("/etc/rc", "/sbin/start_telnetd.sh")
+
+# Directories in which a referenced path is a program (or a boot script).
+_EXEC_DIRS = ("/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/",
+              "/etc/rc.d/", "/etc/init.d/", "/lib/")
+
+
+def hook_targets(text: str) -> List[str]:
+    """Absolute executables a boot script calls, in order, comments ignored.
+
+    Pure, so the discovery half is testable without a device. Quoted and
+    expansion fragments (``${...}``) are skipped; only paths that live in a
+    program directory are kept, so `/dev/null`, `/proc/...` and data files the
+    script merely mentions are not mistaken for a missing daemon.
+    """
+    import re
+
+    out: List[str] = []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        line = line.split(" #", 1)[0]
+        for m in re.finditer(r"(/[A-Za-z0-9_./-]+)", line):
+            path = m.group(1).rstrip(".")
+            if path.endswith("/") or "${" in path:
+                continue
+            if not any(path.startswith(d) for d in _EXEC_DIRS):
+                continue
+            if path not in out:
+                out.append(path)
+    return out
+
+
+def missing_targets(sh, hooks=BOOT_HOOKS) -> Dict[str, List[str]]:
+    """{hook script: [paths it runs that this build does not have]}
+
+    Empty when every target of every hook is present (a retail build), which is
+    what tells the caller a stripped unit is otherwise bound to its own boot
+    chain and only needs the missing vendor files put back.
+    """
+    out: Dict[str, List[str]] = {}
+    for hook in hooks:
+        text = _cap(sh, "cat %s 2>/dev/null" % hook, settle=0.8)
+        if not text:
+            continue
+        missing = [p for p in hook_targets(text)
+                   if "NO" in _cap(sh, "test -x %s && echo YES || echo NO" % p,
+                                    settle=0.4)]
+        if missing:
+            out[hook] = missing
+    return out
+
+
+def install_file(sh, url: str, remote_path: str, *, sha256: str = "",
+                 timeout: float = 30.0) -> Dict:
+    """Fetch a file to an absolute path, verify it, and leave the fs as found.
+
+    The rootfs is `ro` at boot and remounts `rw`, so this remounts, writes,
+    `chmod 0755`, checks the hash when one is supplied, then puts it back to
+    `ro`. Used to restore files a stripped build omitted, from the vendor's own
+    image; nothing here invents content.
+    """
+    out: Dict = {"ok": False, "path": remote_path, "sha256": "", "error": ""}
+    _cap(sh, "mount -o remount,rw / 2>/dev/null; true", settle=0.8)
+    try:
+        got = _cap(sh, "/bin/busybox wget -O %s '%s' 2>&1 || wget -O %s '%s' 2>&1"
+                   % (remote_path, url, remote_path, url),
+                   settle=min(timeout, 6.0))
+        _cap(sh, "chmod 0755 %s" % remote_path, settle=0.4)
+        digest = _cap(sh, "/bin/busybox sha256sum %s 2>/dev/null || sha256sum %s"
+                      % (remote_path, remote_path), settle=0.8)
+        out["sha256"] = (digest.split()[0] if digest.split() else "")
+        if not out["sha256"]:
+            out["error"] = (got or "file not written").strip()[-200:]
+            return out
+        if sha256 and out["sha256"].lower() != sha256.lower():
+            out["error"] = ("hash mismatch: got %s want %s"
+                            % (out["sha256"][:16], sha256[:16]))
+            return out
+        out["ok"] = True
+        return out
+    finally:
+        _cap(sh, "mount -o remount,ro / 2>/dev/null; true", settle=0.8)
+
+
 # -- file pull (bundled-busybox httpd) -------------------------------------
 
 def clear_login_lockout(sh, *, device_host: str = "", source_ip: str = "",

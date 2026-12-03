@@ -393,6 +393,24 @@ def offline() -> None:
     assert "CSRFToken" not in sent, sent
     print("web at: PASS (reply parse, shared verb plan, no-login passthrough)")
 
+    # -- stripped build: find what its own boot hooks call but does not ship --
+    from zlts20 import onbox
+
+    hook = ("#!/bin/sh\n"
+            "#/usr/sbin/telnetd -p 4719 &\n"          # commented: not a target
+            "/sbin/start_telnetd.sh &\n"
+            "if [ -f /mnt/userdata/tz_upgrade_file_path ]; then\n"
+            "/etc/rc.d/rc.sshd &\n"
+            "fi\n"
+            "echo x > /dev/null\n")
+    got = onbox.hook_targets(hook)
+    assert got == ["/sbin/start_telnetd.sh", "/etc/rc.d/rc.sshd"], got
+    # program dirs only: data paths the script mentions are not targets
+    assert "/mnt/userdata/tz_upgrade_file_path" not in got
+    assert "/dev/null" not in got
+    assert onbox.hook_targets("") == []
+    print("hook targets: PASS (program paths only, comments and data skipped)")
+
 
 
 
