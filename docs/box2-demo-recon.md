@@ -104,6 +104,39 @@ executed at boot, so a stock box2 cannot get a shell from software alone. The
 remaining routes are the injection bootstrap (then write the two vendor files),
 the vendor updater, or a retail reflash.
 
+### 2c. Durable root on box2 from vendor artifacts only (2026-12-03)
+
+Done and verified by reboot. This does NOT contradict section 6: it needs one
+bootstrap shell to place the files, so it is not a stock-unit path. What it does
+show is that once anything gives a shell, the unit becomes self-sufficient with
+nothing hand-written, because the firmware's own boot hooks are intact and only
+their targets were stripped.
+
+Installed, both byte-identical to the retail S20_1.13.6 dump in `old/`:
+
+| path | sha256 (first 16) | size |
+|------|-------------------|------|
+| `/usr/sbin/telnetd` | `d768a7dcde025eb2` | 275k |
+| `/etc/rc.d/rc.sshd` | `506a1a99e5404514` | 575 B |
+| `/usr/sbin/dropbear` | `bd81045f4fc09c46` | 125460 B |
+
+The box's own `/dropbear` is byte-identical to the retail `usr/sbin/dropbear`, so
+that one was `cp`-ed from the unit itself rather than transferred. No script was
+authored: `/sbin/start_telnetd.sh` and `/etc/rc` are the unit's own, and the only
+state changed is their nv flags (`telnetd_enable=y`, `dropbear_enable=y`;
+`LanEnable` was already 1). Rootfs was remounted `rw`, written, then `ro` again.
+
+Reboot evidence: the unit answered again after 27 s with `8357` and `4719` open
+before any client touch, `/tmp` empty (so the injection busybox was gone, port 23
+closed) and uptime 42 s. `telnet 4719` logs in as `admin/admin` and returns
+`uid=0(admin) gid=0(root)`. Two independent boot hooks were installed on purpose
+so one failing cannot lock the unit out.
+
+SSH on 8357 runs but does not authenticate from modern paramiko: dropbear
+2016.74 offers only legacy kex and paramiko 4 has removed
+`diffie-hellman-group14-sha1`, so `connect_ssh` fails with `no acceptable kex`.
+Telnet 4719 is the working transport (and what `discover.open_shell` picks).
+
 ## 3. dropbear on box2
 
 - `/dropbear` (125460 B, v2016.74) ships in the rootfs and WORKS. Host keys live
