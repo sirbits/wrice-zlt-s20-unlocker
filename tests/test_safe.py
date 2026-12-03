@@ -345,6 +345,54 @@ def offline() -> None:
         atusb.send = saved_send
     print("at enum: PASS (CLAC-advertised plan, ZTELNET-first sweep fallback)")
 
+    # -- AT over the hidden engineering page (web passthrough) ------------
+    from zlts20 import webtools
+
+    # The scratch log appends every exchange, so the tail after the last echo of
+    # the command is the answer; OK/ERROR are framing, not the answer.
+    assert webtools.clean_reply("AT+CGMI\r\nZXIC\r\nOK\r\n", "AT+CGMI") == "ZXIC"
+    assert webtools.clean_reply("AT\r\nOK\r\nAT\r\nOK\r\n", "AT") == ""
+    # Same plan as the USB transport (pure, no channel object needed).
+    assert atusb.plan_for([])[0][0] == "AT+ZTELNET=1"
+    assert [c for c, _ in atusb.plan_for(["ZTELNET"])] == ["AT+ZTELNET=1"]
+
+    class _Resp:
+        status_code = 200
+        def __init__(self, text):
+            self.text = text
+
+    class _Sess:
+        """Drops the POST like the real handler and serves the scratch log."""
+        def __init__(self, log_text):
+            self.log_text, self.posted = log_text, []
+
+        def post(self, url, data=None, timeout=None):
+            self.posted.append(dict(data or {}))
+            raise OSError("connection dropped by the handler")
+
+        def get(self, url, timeout=None):
+            return _Resp(self.log_text if url.endswith("/data/send_at.html")
+                         else "")
+
+    class _Client:
+        base, timeout, token = "http://192.168.1.1", 5.0, None
+
+        def __init__(self, log_text):
+            self.session = _Sess(log_text)
+
+        def get(self, *cmds, **kw):
+            return {"tz_tool_password": "abc=="}
+
+    wc = _Client("AT\r\nOK\r\nAT+CGMI\r\nZXIC\r\nOK\r\n")
+    assert webtools.tool_password(wc) == "abc=="
+    got = webtools.send_at(wc, "AT+CGMI", settle=0, polls=1)
+    assert got["ok"] and got["reply"] == "ZXIC", got
+    sent = wc.session.posted[0]
+    assert sent["goformId"] == "send_at_tools" and sent["url"] == "AT+CGMI", sent
+    # These pages post no CSRF token, and a tokenless session must add none.
+    assert "CSRFToken" not in sent, sent
+    print("web at: PASS (reply parse, shared verb plan, no-login passthrough)")
+
 
 
 

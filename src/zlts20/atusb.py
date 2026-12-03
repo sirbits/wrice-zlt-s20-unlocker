@@ -37,12 +37,24 @@ from typing import Dict, List, Optional
 
 ZTE_VID = "19D2"
 
-# Candidate live-start commands, best first. These are the vendor's own handlers,
-# not ours: ZTELNET is the only one this family's builds answer (everything else
-# returns +CME ERROR: 6003), so a build that lacks it simply fails the probe.
-START_COMMANDS = ("AT+ZTELNET=1",)
+# Vendor AT verbs that start a root shell daemon, each mapped to the TCP port(s)
+# a success opens. The set-form (AT+<verb>=1) starts it. Only ZTELNET is proven
+# on the ZLT S20 family - every other verb returns +CME ERROR: 6003 there - but
+# other ZTE variants/firmwares expose different verbs, so start_shell enumerates
+# the box's own AT set (AT+CLAC) and fires whichever of these it advertises,
+# instead of assuming one. ZTELNET stays first (preferred, proven).
+SHELL_VERBS = (
+    ("ZTELNET",   (4719, 23)),
+    ("ZTELNETD",  (4719, 23)),
+    ("ZADBD",     (5555,)),
+    ("ZADB",      (5555,)),
+    ("ZSSHD",     (8357, 22)),
+    ("ZSSH",      (8357, 22)),
+    ("ZDROPBEAR", (8357, 22)),
+)
 
-# Ports a started daemon may land on; the stock vendored telnetd uses 4719.
+# Back-compat: the single proven default command and the union of telnet ports.
+START_COMMANDS = ("AT+ZTELNET=1",)
 START_PORTS = (4719, 23)
 
 
@@ -332,9 +344,65 @@ def identify(channel: Dict) -> Dict:
     return out
 
 
+def parse_clac(out: str) -> List[str]:
+    """Bare verb names from an AT+CLAC reply (upper-cased, no 'AT+'/'+').
+
+    CLAC lists one command per line, as '+ZTELNET', 'AT+ZTELNET' or bare
+    'ZTELNET' depending on the build. Pure, so every AT transport (USB and the
+    web passthrough) can share it without a channel.
+    """
+    verbs: List[str] = []
+    for line in (out or "").upper().splitlines():
+        line = line.strip()
+        if not line or line in ("OK", "AT+CLAC") or line.startswith("+CME"):
+            continue
+        m = re.match(r"^(?:AT)?\+?([A-Z0-9_]+)", line)
+        if m:
+            verbs.append(m.group(1))
+    return verbs
+
+
+def plan_for(advertised) -> List[tuple]:
+    """Ordered [(command, ports)] to start a shell, given the box's AT verbs.
+
+    Intersects the advertised verbs with the known shell-starting set; an empty
+    set (CLAC unsupported or unreachable) sweeps the whole known set, where each
+    unsupported verb just answers +CME ERROR: 6003 and changes nothing. Pure, so
+    the plan is identical whichever transport carries the commands.
+    """
+    adv = set(advertised or [])
+    plan = [("AT+%s=1" % v, p) for v, p in SHELL_VERBS if not adv or v in adv]
+    if not plan:
+        plan = [("AT+%s=1" % v, p) for v, p in SHELL_VERBS]
+    return plan
+
+
+def list_at_commands(channel: Dict) -> List[str]:
+    """Enumerate the box's AT command set via AT+CLAC.
+
+    Returns bare verb names, or [] when CLAC is unsupported (many of these builds
+    answer +CME ERROR).
+    """
+    try:
+        out = send(channel, "AT+CLAC")
+    except Exception:  # noqa: BLE001 - CLAC absent is not fatal, just uninformative
+        return []
+    return parse_clac(out)
+
+
+def shell_start_plan(channel: Dict) -> List[tuple]:
+    """Ordered [(command, ports)] to try on this channel to start a shell.
+
+    Prefers the verbs the box advertises (AT+CLAC) intersected with the known
+    shell-starting set; if CLAC is unsupported, sweeps the whole known set - each
+    unsupported verb just answers +CME ERROR: 6003, which changes nothing.
+    """
+    return plan_for(list_at_commands(channel))
+
+
 def start_shell(host: Optional[str] = None, *, port: Optional[str] = None,
                 wait: float = 12.0, source_ip: Optional[str] = None,
-                commands=START_COMMANDS, ports=START_PORTS) -> Dict:
+                commands=None, ports=START_PORTS) -> Dict:
     """Ask the firmware's own AT handler to start its shell daemon.
 
     Tries each AT candidate until one answers, sends the start command, then
@@ -384,15 +452,17 @@ def start_shell(host: Optional[str] = None, *, port: Optional[str] = None,
             res["note"] = ("no RNDIS adapter address, so the port was probed on "
                            "the default route - pass --source to pin the unit's "
                            "own link")
-        for cmd in commands:
+        plan = ([(c, ports) for c in commands] if commands is not None
+                else shell_start_plan(ch))
+        for cmd, cmd_ports in plan:
             reply = send(ch, cmd)
-            got = first_open(host, ports, timeout=2.0, source_ip=use_src or None) \
+            got = first_open(host, cmd_ports, timeout=2.0, source_ip=use_src or None) \
                 if host else None
             if not got and host:
                 # A live start can take a moment; poll rather than assume.
                 deadline = time.time() + wait
                 while time.time() < deadline and not got:
-                    got = first_open(host, ports, timeout=1.5,
+                    got = first_open(host, cmd_ports, timeout=1.5,
                                      source_ip=use_src or None)
                     if not got:
                         time.sleep(1.0)

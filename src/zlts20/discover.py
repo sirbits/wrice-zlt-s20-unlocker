@@ -763,9 +763,33 @@ def ensure_shell(host: Optional[str] = None, *, password: Optional[str] = None,
                                       "transport": res.get("transport", ""),
                                       "steps": steps}
 
-    # The web backend refused the daemon switch (stripped builds have no
-    # handler at all). The same firmware may still answer AT on its USB
-    # interfaces and start its own daemon there, live and with no reboot.
+    # The web backend may ALSO expose the vendor's AT passthrough on its hidden
+    # engineering page (/export_content.html -> goformId=send_at_tools, read back
+    # from /data/send_at.html). That is AT over HTTP: no cable and no login, so
+    # it is tried before the USB channel and runs the same verb plan.
+    web_err = ""
+    try:
+        from .client import ZltClient
+        from . import webtools
+        # No login: the passthrough does not need one, and a wrong password here
+        # would spend one of the unit's five tries.
+        wc = ZltClient(h, timeout=8.0, source_ip=source_ip)
+        w = webtools.start_shell(wc, h, source_ip=source_ip)
+        steps.append("web at %s: %s" % (w.get("command") or "probe",
+                                        "port %s" % w["port"] if w.get("ok")
+                                        else (w.get("error") or "no port")))
+        if w.get("ok"):
+            sh, transport, login = open_shell(h, source_ip=source_ip,
+                                              timeout=10.0)
+            return sh, transport, login, {"host": h, "bootstrapped": True,
+                                          "transport": transport,
+                                          "steps": steps}
+    except Exception as e:  # noqa: BLE001 - a fallback, never fatal
+        web_err = "web at: %s" % e
+        steps.append(web_err)
+
+    # Then the unit's own USB interfaces, which answer AT even when its web
+    # backend has no handler at all, and start its own daemon there.
     at_err = ""
     if allow_at:
         try:
@@ -788,4 +812,5 @@ def ensure_shell(host: Optional[str] = None, *, password: Optional[str] = None,
             steps.append(at_err)
     raise RuntimeError("; ".join(x for x in [res.get("error") or
                                             "native access bootstrap failed",
+                                            web_err.strip("web at: "),
                                             at_err] if x))
