@@ -266,6 +266,11 @@ execution, so it cannot drop and run a busybox/dropbear.
     goahead normalises a literal `../` and answers the dispatcher
     (`Document Error: Site or Page Not Found`). A marker uploaded this way is
     not served by the web root either (unknown paths 302 to `main.html`).
+- Decisive retest (2026-12-03): two 200 KB random bodies, posted as
+  `ZLT200K.bin` and `upgrade.img`, each answered `{"result":"success"}` and left
+  the staging directory byte-identical (still the 64-byte placeholder, same md5)
+  with no new file anywhere under `/mnt/userdata`. The handler on this build
+  acknowledges and discards the body, so it is not a write primitive at all.
 - Retested from a root shell (2026-12-03): the directory held only
   `V3Tupdatefile` after every upload, and that file is a placeholder the userdata
   image ships, unchanged by four uploads of different names, types and sizes
@@ -511,7 +516,18 @@ DEMO unit; each line is what the binary or script actually contains.
   the TR-069 side is the other caller; it is not running on this unit.
 - `bin/goahead`'s upgrade path does `rm /mnt/userdata/tz_upgrade_file_path/*`,
   then `tz_macwriter tz_update &` and `tzextract &`. That is what
-  `goformId=TZ_START_SYSTEM_UPGRADE` ends up calling.
+  `goformId=TZ_START_SYSTEM_UPGRADE` ends up calling. The config side is the same
+  shape: an "open config update temp file" branch writes
+  `tz_upgrade_file_path/configupdate.zip` and `TZ_START_CONFIG_UPDATE` applies it,
+  which is the path `netcwmpd` drives, not the web UI.
+- `bin/goahead` routes `.bin` uploads to `/cgi-bin/zte_upload/upload.cgi`. On
+  box2 that URL answers `404 Document Error: Site or Page Not Found`, and
+  `/cgi-bin/upload/` answers `Access Error: Data follows` (the CGI program is
+  missing), so both are dead ends on this build, like the engineering pages.
+- `cgi-bin/httpshare/` is the SD/USB card manager: its database lives at
+  `/etc_rw/config/httpshare_db`, its goforms are `HTTPSHARE_NEW/DEL/RENAME/
+  ENTERFOLD/AUTH_*/MODE_SET/CHECK_FILE`, and every path it names is a card or
+  USB mount. It has no rootfs or `/mnt/userdata` target.
 - `lib/libatext.so` (the AT extension library box2 loads): `killall -9 telnetd`
   and `/usr/sbin/telnetd -p 4719` behind `AT+ZTELNET`, plus an FTP/FOTA module:
   `MYFTPOPEN=`, `MYFTPGET=`, `MYFTPPUT=`, `MYFTPSIZE=`, `MYFTPCLOSE`,
@@ -547,8 +563,10 @@ DEMO unit; each line is what the binary or script actually contains.
    after, without one it is a blind guess. Do not build on "it lands at
    V3Tupdatefile" until it is measured on the unit in front of you. The other
    writers to look for are `netcwmpd` (needs `tr069_app_enable=1` and a reachable
-   ACS, and it is not running here) and the L2 listener `tz_upgrade_client -i
-   br0 -D`.
+   ACS, and it is not running here) and    the L2 listener `tz_upgrade_client -i br0 -D`. Measured on box2: `tz_listen`
+   is running (its own IPC daemon) but no `tz_upgrade_client` process exists and
+   `/proc/net/packet` is empty, so no raw-socket listener is bound on this boot.
+   A variant that does start one is a real LAN-side lead.
 3. **`tzextract` and the signature gate (measured, not guessed).** The applier is
    on box2; it unzips with the hardcoded password `tzv3tkeeper` and runs
    `./updateit`, but only after `openssl rsautl -verify` against
