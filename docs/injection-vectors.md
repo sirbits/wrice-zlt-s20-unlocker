@@ -60,3 +60,89 @@ builds: `SET_WIFI_SSID*` (renames the network), `SEND_SMS` (sends a real SMS),
 2. For each handler whose field is free text, add an entry with an inert extra
    and a `changes` line that says exactly what it writes.
 3. Never add one without that line: these are real goforms, not read commands.
+
+## What the UI does not show (measured 2026-12-04)
+
+The SPA is not the endpoint surface. The unit's httpd carries its own handler
+table, so the census was taken from the binary on the box, not from the UI.
+
+How, with only a root shell (no file transfer needed):
+
+```text
+netstat -ltnp | grep ':80 '      -> 726/goahead
+ls -l /proc/726/exe              -> /bin/goahead  (336272 bytes)
+grep -a -o -E '[A-Z][A-Z0-9]*_[A-Z0-9_]+' /bin/goahead | sort -u
+```
+
+That is `zlts20.census.station_handlers(shell)`; `census.pull()` copies the
+binary over TFTP when the rodata context is needed (the unit has no base64, od
+or hexdump, and `cat` over telnet corrupts it - TFTP with an md5 check is the
+only clean path found).
+
+Numbers on the DEMO build: 287 handler strings in the binary, 144 ids called by
+the SPA, 164 that the UI never calls.
+
+### Tested with a marker, no exec found
+
+`census.fuzz()` posts `$(touch /tmp/<tag>_<field>)` in every candidate field of
+a handler, then looks for the marker on the unit. A marker file cannot be faked
+by a handler that merely echoes its input, so this is proof, not inference. The
+same call against `REMOVE_WHITE_SITE` creates its marker, which is the control
+that the pipeline works.
+
+Handlers probed, 14 to 32 field names each, all negative:
+
+```text
+URL_FILTER_ADD      URL_FILTER_ADD_1   HTTPSHARE_FILE_RENAME  NEW_NAME_SD_CARD
+SET_MESSAGE_CENTER  TZ_SET_MTU         SAVE_SCHEDULE_REBOOT   SET_WEB_LANGUAGE
+PBM_CONTACT_ADD     WLAN_SET_STA_CON   WIFI_STA_CONTROL       TZ_POST_ROUTE
+TZ_SET_SELECT_PLATFORM   PINT_DIAGNOSTICS_START
+tz_tcpdump          trace_star         export_information     HTTPSHARE_NEW
+HTTPSHARE_DEL       send_at_tools      TZ_START_INFORMATION   tz_export_diagnosis
+GOFORM_HTTPSHARE_CHECK_FILE
+```
+
+Two of those are worth keeping in mind even though they did not shell here:
+`export_information` succeeded anonymously and named a path it wrote, and
+`send_at_tools` dropped the connection exactly like an injection does (it feeds
+the AT parser, not a shell).
+
+### Shell templates in the binary, and why they are not reachable here
+
+The binary contains real command builders: `mv %s %s`, `rm -rf %s`, `touch %s`,
+`ln -sf %s %s`, `sed -i ... %s`, `tar xf %s`, `iptables-restore < %s`,
+`openssl enc -d -aes256 -k %s -in %s -out %s`. They belong to the config
+export/restore and log-collection paths, whose inputs are paths the firmware
+composes itself, and to the CGI upload routes: `cgi-bin/sys_update/`,
+`cgi-bin/upload/`, `cgi-bin/fw_update/`, `cgi-bin/export_update/`,
+`cgi-bin/export_tcpdump/`, `cgi-bin/httpshare/`.
+
+Those routes are dead on this build: `/etc_ro/cgi-bin` does not exist, so the
+spawn path (`CGI process file does not exist`) cannot be reached. On a build
+that ships them, the filename in a `multipart/form-data` POST is the thing to
+test first, since it lands in the `mv`/`tar`/`touch` commands above.
+
+### The whitelist array
+
+`census.whitelist_from(binary)` extracts the names the httpd's
+`zte_goform_whitelist_check` exempts:
+
+```text
+SET_WEB_LANGUAGE  LOGIN  LOGOUT  ENTER_PIN  TZ_ENTER_PUK
+GOFORM_HTTPSHARE_CHECK_FILE  HTTPSHARE_ENTERFOLD  HTTPSHARE_FILE_RENAME
+HTTPSHARE_NEW  HTTPSHARE_DEL  TZ_UNLOCK_PLMN  SET_DEVICE_MODE  REBOOT_DEVICE
+```
+
+Do not read that as "these need no login": in the anonymous probes above many
+handlers outside the array answered too, so session gating is not per-handler
+on this build. What the array does govern is the check the httpd logs as
+`zte_goform_whitelist_check`.
+
+### Re-running this on another unit
+
+```python
+from zlts20 import census, shell
+sh = shell.TelnetShell("192.168.1.1", port=4719); sh.connect("admin", "admin")
+print(len(census.station_handlers(sh)))            # binary side, no transfer
+print(census.fuzz(client, sh, ["SOME_HANDLER"]))   # proof, /tmp only
+```

@@ -446,3 +446,22 @@ Verified with fakes: a dead primary handler falls through to the second channel
 and reports `vector=GOFORM_HTTPSHARE_CHECK_FILE`; seven dead handlers report all
 seven attempts and no transport. The live endpoint lists the seven, and the
 served page carries the button and the attempt printing.
+
+### The SPA is not the endpoint surface (2026-12-04)
+
+`/bin/goahead` on the unit carries 287 goform handler strings; the SPA calls 144
+of them. The rest exist anyway, so the census was taken from the binary: find
+the httpd by whoever holds :80, read the exe from /proc, grep the strings on the
+box (no transfer; telnet `cat` corrupts binaries, and there is no base64).
+
+New `zlts20.census`: `spa_ids`, `httpd_path`, `station_handlers`, `pull` (TFTP,
+md5-checked), `whitelist_from`, `fuzz` (marker in every candidate field, then
+look for it on the unit). `fuzz` is proof: a handler that echoes input cannot
+create a file.
+
+Result on the DEMO build: 23 hidden handlers probed across 14-32 field names
+each, zero executed, with the known handler as a passing control. The binary's
+own command builders (`mv %s %s`, `touch %s`, `iptables-restore < %s`) belong to
+export/restore and the `cgi-bin/*` upload routes, and `/etc_ro/cgi-bin` is
+absent here, so that spawn path cannot be reached on this build. Details and the
+whitelist array are in docs/injection-vectors.md.
