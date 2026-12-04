@@ -904,6 +904,8 @@ _SHELL = r"""<div class="wrap shellview">
 <button id="bootbtn" onclick="bootstrapBox()" title="Last resort on a build with no daemon at all: one whitelist-injection POST to start a root shell. Reboots the unit, writes only /tmp, runs once per device and only when you click this">Bootstrap (injection)</button>
 <button id="vecbtn" onclick="listVectors()" title="Show every injection channel this toolkit knows and what each one leaves behind; the bootstrap walks them in this order until a shell answers">Vectors</button>
 <button id="patchbtn" onclick="patchBox()" title="Install the vendor files this firmware's boot hooks call but this build omits, then set the flags they read">Patch box...</button>
+<button id="unpatchbtn" onclick="unpatchBox()" title="Delete everything Patch box installed and put every flag back to the value it read before: the unit returns to the state the manufacturer shipped">Unpatch box...</button>
+<button id="solvebtn" onclick="solveBox()" title="Recon this unit, then try every way in it allows - safest first - and stop at the first transport that answers a real command. Reports the exact gap when none does">Auto solve</button>
 <span class="grow"></span>
 <span id="st" class="sub" style="margin:0"></span>
 </div>
@@ -1061,6 +1063,25 @@ async function bootstrapBox(){
   else{term.write('\x1b[31m[bootstrap] failed: '+String(d.error||'unknown').replace(/[<>]/g,'')+'\x1b[0m\r\n');
     if(String(d.error||'').indexOf('already attempted')>=0){var bb=document.getElementById('bootbtn');
       if(bb){bb.disabled=true;bb.title='Injection already attempted once on this device in this session';}}}
+  term.focus();
+}
+async function unpatchBox(){
+  var msg='Return this unit to how it shipped?\n\nEvery file Patch box installed is deleted and every flag it set goes back to the value it read first. Patch keeps that record on the unit, so this is exact rather than a guess.'
+    +'\n\nWith the files gone and the flags restored, the box boots exactly as the manufacturer built it. Its telnet/ssh daemons are stopped now, and the terminal will go quiet.';
+  if(!confirm(msg)){term.write('\r\n[unpatch] cancelled.\r\n');term.focus();return;}
+  term.write('\r\n[unpatch] restoring the unit to its shipped state...\r\n');
+  var d=await post('/api/shell/unpatch',{});
+  (d.log||[]).forEach(function(l){term.write('  '+String(l).replace(/[<>]/g,'')+'\r\n');});
+  if(d.ok)term.write('\x1b[32m[unpatch] '+String(d.summary||'back to stock').replace(/[<>]/g,'')+'\x1b[0m\r\n');
+  else term.write('\x1b[31m[unpatch] '+String(d.error||d.summary||'failed').replace(/[<>]/g,'')+'\x1b[0m\r\n');
+  term.focus();
+}
+async function solveBox(){
+  term.write('\r\n[solve] reading this unit, then trying every way in it allows...\r\n');
+  var d=await post('/api/shell/solve',{});
+  (d.log||[]).forEach(function(l){term.write('  '+String(l).replace(/[<>]/g,'')+'\r\n');});
+  if(d.ok){term.write('\x1b[32m[solve] '+String(d.transport||'shell')+' up and verified\x1b[0m\r\n');userConnect();}
+  else term.write('\x1b[31m[solve] '+String(d.error||'no way in found').replace(/[<>]/g,'')+'\x1b[0m\r\n');
   term.focus();
 }
 async function listVectors(){
@@ -2435,6 +2456,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._shell_reboot(b))
         elif p == "/api/shell/inject":
             self._json(self._shell_inject(b))
+        elif p == "/api/shell/unpatch":
+            self._json(self._shell_unpatch(b))
+        elif p == "/api/shell/solve":
+            self._json(self._shell_solve(b))
         elif p == "/api/shell/bootstrap":
             self._json(self._shell_bootstrap(b))
         elif p == "/api/shell/patch":
@@ -3187,6 +3212,135 @@ class _Handler(BaseHTTPRequestHandler):
                     pass
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)}
+
+    def _shell_unpatch(self, b):
+        """Put the unit back exactly as it was found (onbox.unpatch_unit).
+
+        Patch records what it installed and what every flag read before it was
+        written, so this deletes those files and restores those values rather
+        than guessing a default. A unit we never patched has no record and only
+        has its daemon flags cleared.
+        """
+        from zlts20 import onbox
+        try:
+            sh = self._open_root_telnet()
+            try:
+                return onbox.unpatch_unit(sh)
+            finally:
+                try:
+                    sh.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e), "log": []}
+
+    def _shell_solve(self, b):
+        """Auto solve: recon this unit, then use every way in it allows.
+
+        The mechanisms are the ones this toolkit already trusts - a daemon that
+        is already listening, the web flag, the injection bootstrap, the AT
+        passthrough - but the ORDER is decided from what recon finds rather
+        than fixed, and a transport is only accepted once a command has run over
+        it. When nothing works the answer is the exact gap, per mechanism.
+        """
+        import time
+        from zlts20 import agent
+        from zlts20 import shell as shmod
+
+        st = self.state
+        host = st.device_host
+        src = st.device_source or None
+        pw = st.password if st.password is not None else ""
+        busybox_url = "http://%s/files/busybox" % self._file_base()
+        log: list = []
+
+        def say(msg: str) -> None:
+            log.append(msg)
+
+        def verified(port: int, tr: str):
+            return shmod._verify_shell(host, port, tr, password=pw,
+                                       source_ip=src)
+
+        def step_existing(facts):
+            for tr, ports in (("telnet", shmod.TELNET_PORTS),
+                              ("ssh", shmod.SSH_PORTS),
+                              ("adb", shmod.ADB_PORTS)):
+                port = shmod.first_open(host, ports, source_ip=src)
+                if not port:
+                    continue
+                sh = verified(port, tr)
+                if sh is not None:
+                    return agent.StepResult(True, "%s answered on %d" % (tr, port),
+                                            shell=sh, transport=tr,
+                                            facts={"daemon": True})
+            return agent.StepResult(False, "no daemon answered a command")
+
+        def step_web_flag(facts):
+            try:
+                shmod.set_secure(st.client(), telnet=True, ssh=True)
+            except Exception as e:  # noqa: BLE001
+                return agent.StepResult(False, "flag goform refused: %s" % e)
+            end = time.time() + 20.0
+            while time.time() < end:
+                for tr, ports in (("telnet", shmod.TELNET_PORTS),
+                                  ("ssh", shmod.SSH_PORTS)):
+                    port = shmod.first_open(host, ports, source_ip=src)
+                    if port:
+                        sh = verified(port, tr)
+                        if sh is not None:
+                            return agent.StepResult(
+                                True, "flag took effect, %s on %d" % (tr, port),
+                                shell=sh, transport=tr, facts={"flag": True})
+                time.sleep(1.5)
+            return agent.StepResult(
+                False, "flag written but no daemon started: the build ships none "
+                       "or wants a reboot", facts={"flag": True})
+
+        def step_inject(facts):
+            res = shmod.bootstrap_shell(st.client(), host, busybox_url=busybox_url,
+                                        password=pw, source_ip=src)
+            tr = res.get("transport") or ""
+            if not tr:
+                return agent.StepResult(False, res.get("error") or "injection failed")
+            sh = shmod.open_shell(host, tr, username="root", password=pw,
+                                  source_ip=src)
+            if "1" in (sh.exec("echo $((0+1))", settle=0.5) or ""):
+                return agent.StepResult(True, "injected busybox shell via %s" % tr,
+                                        shell=sh, transport=tr,
+                                        facts={"injection": True})
+            sh.close()
+            return agent.StepResult(False, "injection reported %s but no command ran" % tr)
+
+        def step_at(facts):
+            from zlts20 import webtools
+            res = webtools.start_shell(st.client(), host, source_ip=src)
+            if not res.get("ok"):
+                return agent.StepResult(False, res.get("error") or "AT passthrough failed")
+            sh = verified(int(res.get("port") or 0), "telnet")
+            if sh is not None:
+                return agent.StepResult(True, "AT %s started the daemon"
+                                        % res.get("command"), shell=sh,
+                                        transport="telnet", facts={"at": True})
+            return agent.StepResult(False, "AT accepted the verb but no shell answered")
+
+        steps = [
+            agent.Step("existing daemon", step_existing, risk=1, cost=4.0),
+            agent.Step("web flag", step_web_flag, risk=2, cost=22.0),
+            agent.Step("at passthrough", step_at, risk=3, cost=18.0),
+            agent.Step("injection", step_inject, risk=4, cost=45.0,
+                       note="one POST, volatile /tmp only"),
+        ]
+        solver = agent.Solver(steps, log=say)
+        facts = agent.Facts(host=host, source_ip=src or "")
+        say("recon: %s over %s; steps scored safest first"
+            % (host, src or "the default route"))
+        res = solver.solve(facts)
+        if res.get("ok"):
+            st.shell, st.shell_transport = res["shell"], res["transport"]
+        return {"ok": bool(res.get("ok")), "transport": res.get("transport") or "",
+                "log": log + solver.explain(res),
+                "gaps": res.get("gaps") or [],
+                "error": "" if res.get("ok") else "no way in found on this unit"}
 
     def _shell_exec(self, b):
         st = self.state

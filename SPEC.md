@@ -465,3 +465,31 @@ own command builders (`mv %s %s`, `touch %s`, `iptables-restore < %s`) belong to
 export/restore and the `cgi-bin/*` upload routes, and `/etc_ro/cgi-bin` is
 absent here, so that spawn path cannot be reached on this build. Details and the
 whitelist array are in docs/injection-vectors.md.
+
+### A solver instead of a ladder, and a real revert (2026-12-04)
+
+Two additions, because they only make sense together.
+
+`zlts20.agent` runs capabilities as scored steps (existing daemon, web flag, AT
+passthrough, injection): each declares risk, cost and needed facts, a step
+proves itself with a command over the transport it opened, a failure is recorded
+and never repeated, and a step that raises cannot end the run. When nothing
+works the report is one `gap` line per capability with its reason, not a bare
+failure. `needs_shell=True` keeps non-routes (installing files) out of the ways
+in.
+
+`onbox.patch_unit` now records what it writes in
+`/mnt/userdata/.zlts20_patch.json` (installed paths, and each flag's value
+before it was set), and `unpatch_unit` uses that record to delete exactly those
+files, restore exactly those values, stop the daemons and delete the record.
+With no record it only clears the flags and says so; it never removes a file it
+cannot attribute.
+
+Console: `Unpatch box...` (`POST /api/shell/unpatch`) and `Auto solve`
+(`POST /api/shell/solve`, adopts the shell it finds into the session).
+
+Verified with fakes: revert removed 2 files, restored an unset flag to n while
+leaving an already-y flag alone, cleared the record; solver ordered existing,
+web, at, injection, stopped at the first shell, contained a raising step, and
+reported 4 gaps when everything failed. Both routes exercised through the real
+handler. docs/solve-and-revert.md has the contract.

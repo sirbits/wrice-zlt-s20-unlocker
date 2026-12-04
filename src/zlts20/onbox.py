@@ -33,6 +33,10 @@ from typing import Dict, List, Optional
 NV = "/bin/nv"
 CWMP_BIN = "/bin/netcwmpd"
 BUNDLED_BUSYBOX = "/tmp/busybox"
+# What patch_unit installed, so unpatch can put the unit back exactly as it was
+# found. It has to survive a reboot, which is why it is not under /tmp, and it is
+# removed again by the revert: after an unpatch nothing of ours is left behind.
+PATCH_MANIFEST = "/mnt/userdata/.zlts20_patch.json"
 
 # TR-069 NV params we read/write (names as they appear in the NV cfg file).
 TR069_URL = "tr069_ServerURL"
@@ -537,7 +541,11 @@ def patch_unit(sh, payload: Dict[str, str], url_for, *,
         steps.append({"path": t["path"], "how": t["how"], "ok": bool(r["ok"])})
 
     flags: Dict[str, str] = {}
+    # Remember what each flag read BEFORE writing it, so the revert restores the
+    # unit's own value instead of assuming "n" is what the manufacturer left.
+    before: Dict[str, str] = {}
     for f in plan["flags"]:
+        before[f] = nv_get(sh, f)
         nv_set(sh, f, "y")
         flags[f] = nv_get(sh, f)
     if plan["flags"]:
@@ -560,6 +568,23 @@ def patch_unit(sh, payload: Dict[str, str], url_for, *,
             x = "YES" in _cap(sh, "test -x %s && echo YES" % s["path"], settle=0.4)
             s["verified"] = x
             verified.append(s)
+
+    # Record what was installed, so unpatch can take exactly this away again.
+    installed = [s["path"] for s in steps if s["ok"]]
+    if installed or before:
+        man = _manifest_read(sh)
+        have: List[str] = list(man.get("installed") or [])
+        for p in installed:
+            if p not in have:
+                have.append(p)
+        found = dict(man.get("flags_before") or {})
+        for k, v in before.items():
+            found.setdefault(k, v)
+        record = {"installed": have, "flags_before": found}
+        if not _manifest_write(sh, record):
+            warnings.append("patch record")
+            log.append("could not save the patch record on the unit; "
+                       "an unpatch would then only clear the flags")
     res: Dict = {"ok": False, "log": log, "steps": steps, "flags": flags,
                  "started": started, "missing": missing,
                  "warnings": warnings, "error": ""}
@@ -586,21 +611,92 @@ def patch_unit(sh, payload: Dict[str, str], url_for, *,
     return res
 
 
-def unpatch_unit(sh) -> Dict:
-    """Undo :func:`patch_unit`: clear the daemon flags it set, stop the daemons.
+def _manifest_read(sh) -> Dict:
+    """The patch record, or {} when this unit was never patched by us."""
+    import json
 
-    Files are left in place because they are the vendor's own and a build may
-    legitimately ship them; with the flags cleared the boot hooks start nothing,
-    which is the stock behaviour of the unit as found.
+    raw = _cap(sh, "cat %s 2>/dev/null" % PATCH_MANIFEST, settle=0.8)
+    try:
+        data = json.loads(raw) if raw.strip().startswith("{") else {}
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _manifest_write(sh, data: Dict) -> bool:
+    """Persist the patch record; False when the unit will not take it.
+
+    Written as one short single-quoted line: paths and flag names, no quotes of
+    their own, so no escaping is involved.
     """
-    removed: Dict[str, str] = {}
-    for flag in ("telnetd_enable", "dropbear_enable"):
-        nv_set(sh, flag, "n")
-        removed[flag] = nv_get(sh, flag)
-    nv_save(sh)
+    import json
+
+    text = json.dumps(data, sort_keys=True)
+    if "'" in text:
+        text = text.replace("'", "")
+    _cap(sh, "echo '%s' > %s" % (text, PATCH_MANIFEST), settle=0.8)
+    return _cap(sh, "cat %s 2>/dev/null" % PATCH_MANIFEST, settle=0.6).strip() != ""
+
+
+def unpatch_unit(sh, *, remove_files: bool = True) -> Dict:
+    """Undo :func:`patch_unit`: back to how the manufacturer shipped the unit.
+
+    Everything patch writes is recorded as it happens, so this restores what it
+    found rather than assuming a value: each daemon flag goes back to whatever
+    it read before (usually unset), and each file it installed is deleted. The
+    files are the vendor's own, but they were not on this build, so leaving them
+    would still be a change from stock; deleting them and clearing the record is
+    what makes the unit indistinguishable from the one that was plugged in.
+
+    Idempotent and safe on a unit we never patched: with no record there is
+    nothing of ours to remove, and only the daemon flags are cleared.
+    """
+    man = _manifest_read(sh)
+    installed: List[str] = [p for p in (man.get("installed") or []) if p]
+    before: Dict[str, str] = dict(man.get("flags_before") or {})
+    log: List[str] = []
+
+    if not man:
+        log.append("no patch record on this unit: nothing of ours to remove")
+        before = {"telnetd_enable": "n", "dropbear_enable": "n"}
+
+    restored: Dict[str, str] = {}
+    for flag, value in before.items():
+        nv_set(sh, flag, value or "n")
+        restored[flag] = nv_get(sh, flag)
+    if before:
+        nv_save(sh)
+        log.append("restored " + ", ".join("%s=%s" % kv for kv in restored.items()))
+
+    removed: List[str] = []
+    stayed: List[str] = []
+    if remove_files:
+        for path in installed:
+            _cap(sh, "mount -o remount,rw / 2>/dev/null; rm -f %s; "
+                      "mount -o remount,ro / 2>/dev/null" % path, settle=0.8)
+            if "YES" in _cap(sh, "test -e %s && echo YES" % path, settle=0.4):
+                stayed.append(path)
+            else:
+                removed.append(path)
+        if installed:
+            log.append("removed %d installed file(s)%s"
+                       % (len(removed), (", kept " + ", ".join(stayed))
+                          if stayed else ""))
+    elif installed:
+        log.append("left %d installed file(s) in place on request" % len(installed))
+
     _cap(sh, "kill $(pidof telnetd) $(pidof dropbear) 2>/dev/null; true",
          settle=0.8)
-    return {"ok": all(v == "n" for v in removed.values()), "flags": removed}
+    _cap(sh, "rm -f %s" % PATCH_MANIFEST, settle=0.5)
+    left = _cap(sh, "cat %s 2>/dev/null" % PATCH_MANIFEST, settle=0.5).strip()
+
+    ok = all(v == (before[k] or "n") for k, v in restored.items()) and not stayed
+    return {"ok": ok, "log": log, "flags": restored, "removed": removed,
+            "stayed": stayed, "record_cleared": left == "",
+            "had_record": bool(man),
+            "summary": ("back to stock: %d file(s) removed, %d flag(s) restored"
+                        % (len(removed), len(restored))) if ok else
+                       ("revert incomplete: %s" % ", ".join(stayed or ["flags"]))}
 
 
 # -- file pull (bundled-busybox httpd) -------------------------------------
