@@ -45,3 +45,8 @@ four candidate nits are fixed (see Done).
 - [x] app: console (bottom rail) button dead on Windows -> os.startfile first, never silent
 - [x] app: snapshot 2s cache stops stacked refreshes (pywebviewready+timeout+pick) hammering device
 - [ ] box2 web password: separate unit + patched -> read/reset via telnet 4719 shell (not a code bug)
+- [x] hidden pages: transparent reverse-proxy of the box web UI (/hidden) + dropdown
+      - live render of vendor-hidden pages; native saves persist on the box
+      - route discovery from device JS (vue-router/name/hash) + editable selector + fallbacks
+      - bound via read_client() -> correct per box (box1 wifi / box2 rndis) and any variant
+      - X-Frame-Options/CSP not relayed (renders in frame); Set-Cookie rewritten for 127.0.0.1

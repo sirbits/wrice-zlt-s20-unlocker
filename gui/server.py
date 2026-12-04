@@ -241,11 +241,12 @@ def _page(title: str, body: str, dev: str = "") -> bytes:
             '<div id="devcur" class="devcur" title="Chosen in the desktop app"></div></div>'
             '<nav><a href="/device"%s>Device</a><a href="/unlock"%s>Unlock</a>'
             '<a href="/shell"%s>Shell</a><a href="/fs"%s>Files</a>'
-            '<a href="/firmware"%s>Firmware</a><a href="/tr069"%s>TR-069</a>''<a href="/drivers"%s>Drivers</a></nav>'
+            '<a href="/firmware"%s>Firmware</a><a href="/tr069"%s>TR-069</a>''<a href="/drivers"%s>Drivers</a><a href="/hidden"%s>Hidden</a></nav>'
             '<div class="side-foot">local console</div></aside>'
             % (on("device controls" in tl), on("unlock" in tl), on("shell" in tl),
                on("files" in tl), on("firmware" in tl),
-               on("069" in title or "ACS" in title), on("drivers" in tl)))
+               on("069" in title or "ACS" in title), on("drivers" in tl),
+               on("hidden" in tl)))
     html = ('<!doctype html><html><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>%s</title>%s<script>window.__DEV__=%s;</script></head>'
@@ -1514,6 +1515,111 @@ def _lan_ip_for(host: str) -> str:
         return ""
 
 
+# --- Hidden/advanced vendor pages: a transparent reverse-proxy of the box's
+# own web UI. It renders the real pages live (including ones the vendor menu
+# hides) and lets their native controls SAVE straight to the box. Everything
+# goes through read_client(), so it uses THIS box's session and source link
+# (box1 wifi / box2 rndis / any variant) - no per-variant code needed.
+_DEV_TOP = ("reqproc", "goform", "cgi-bin", "js", "css", "img", "image",
+            "images", "fonts", "font", "language", "lang", "config", "web",
+            "style", "styles", "theme", "common", "app", "vue", "static",
+            "assets", "i18n", "locale")
+_DEV_FILE_RE = re.compile(
+    r"\.(js|mjs|css|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|json|map|html?)$",
+    re.I)
+_HID_RE = re.compile(
+    r"(factory|debug|engineer|diag|test|advanc|hidden|super|nvram?|mtd|"
+    r"at[_-]?cmd|command|log|update|upgrade|backup|restore|secret|mode|"
+    r"root|telnet|ssh|adb|dev\b)", re.I)
+_FALLBACK_PAGES = [
+    {"route": "/home", "label": "home", "hidden": False},
+    {"route": "/wan", "label": "wan", "hidden": False},
+    {"route": "/factory", "label": "factory", "hidden": True},
+    {"route": "/debug", "label": "debug", "hidden": True},
+    {"route": "/engineering", "label": "engineering", "hidden": True},
+    {"route": "/at", "label": "AT command", "hidden": True},
+    {"route": "/update", "label": "firmware update", "hidden": True},
+]
+
+
+def _is_dev_path(p):
+    """True for a request path that belongs to the device web UI, not us."""
+    if p.startswith("/api/") or p.startswith("/ws/") or p.startswith("/files/") \
+            or p.startswith("/received/") or p.startswith("/vendor/") \
+            or p.startswith("/upload/") or p == "/cwmp":
+        return False
+    if p in ("/index.html", "/favicon.ico"):
+        return True
+    seg = p.lstrip("/").split("/", 1)[0].lower()
+    if seg in _DEV_TOP:
+        return True
+    return bool(_DEV_FILE_RE.search(p))
+
+
+def _rewrite_set_cookie(sc):
+    """Make a device Set-Cookie valid for 127.0.0.1 (drop Domain/Secure)."""
+    out = []
+    for part in sc.split(";"):
+        low = part.strip().lower()
+        if low.startswith("domain=") or low == "secure" or low.startswith("samesite="):
+            continue
+        out.append(part)
+    return ";".join(out)
+
+
+_HIDDEN = """
+<div class="card">
+  <h3 style="margin:0 0 4px">Hidden &amp; advanced pages</h3>
+  <div class="hint" style="margin-bottom:10px">A live view of the router's own
+   pages, including the ones the vendor menu hides. Use each page's own buttons
+   to change settings - they are saved on the box. If the frame shows a login,
+   sign in with this box's admin password.</div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+    <select id="pgsel" style="min-width:240px"></select>
+    <input id="pgroute" placeholder="/route or #/route" style="flex:1;min-width:150px">
+    <button onclick="goPage()">Go</button>
+    <button onclick="reloadFrame()">Reload</button>
+    <button onclick="rediscover()">Re-scan</button>
+    <span id="pgst" class="hint"></span>
+  </div>
+  <iframe id="frame" src="/index.html"
+    style="width:100%;height:72vh;border:1px solid var(--line);background:#fff"></iframe>
+</div>
+<script>
+var FR=document.getElementById('frame');
+function setHash(route){
+  if(!route) return;
+  if(route[0]==='#') route=route.slice(1);
+  if(route[0]!=='/') route='/'+route;
+  try{ FR.contentWindow.location.hash=route; }
+  catch(e){ FR.src='/index.html#'+route; }
+}
+function goPage(){
+  var v=(document.getElementById('pgroute').value.trim())||document.getElementById('pgsel').value;
+  setHash(v);
+}
+function reloadFrame(){ try{FR.contentWindow.location.reload();}catch(e){FR.src=FR.src;} }
+document.getElementById('pgsel').addEventListener('change',function(){
+  document.getElementById('pgroute').value=this.value; setHash(this.value);
+});
+async function rediscover(){
+  var st=document.getElementById('pgst'); st.textContent='scanning the router...';
+  try{
+    var d=await (await fetch('/api/hidden/pages')).json();
+    var sel=document.getElementById('pgsel'); sel.innerHTML='';
+    (d.pages||[]).forEach(function(p){
+      var o=document.createElement('option'); o.value=p.route;
+      o.textContent=(p.hidden?'\u25cf ':'\u25cb ')+p.label+'  ('+p.route+')';
+      sel.appendChild(o);
+    });
+    st.textContent=(d.count||0)+' pages found'+(d.ok?'':' (limited)');
+  }catch(e){ st.textContent='scan failed'; }
+}
+rediscover();
+</script>
+"""
+
+
 class _Handler(BaseHTTPRequestHandler):
     state: _State = None
     # Set on the LAN-facing listener: it serves the CWMP endpoint and file
@@ -1550,6 +1656,107 @@ class _Handler(BaseHTTPRequestHandler):
             return {}
 
     # -- GET --
+    def _proxy(self, method="GET"):
+        """Reverse-proxy this request to the bound box's own web UI."""
+        try:
+            c = self.state.read_client()
+        except Exception as e:  # noqa: BLE001
+            return self._send(502, ("proxy: no device session: %s" % e).encode())
+        base = c.base
+        url = base + "/" + self.path.lstrip("/")      # keep the query string
+        body = None
+        if method == "POST":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            body = self.rfile.read(n) if n > 0 else b""
+        fwd = {"Referer": base + "/index.html", "Origin": base,
+               "User-Agent": self.headers.get("User-Agent", "wrice")}
+        for h in ("Content-Type", "X-Requested-With", "Cookie", "Accept"):
+            v = self.headers.get(h)
+            if v:
+                fwd[h] = v
+        try:
+            r = c.session.request(method, url, data=body, headers=fwd,
+                                  timeout=c.timeout, allow_redirects=False)
+        except Exception as e:  # noqa: BLE001
+            return self._send(502, ("proxy: %s" % e).encode())
+        data = r.content
+        self.send_response(r.status_code)
+        self.send_header("Content-Type",
+                         r.headers.get("Content-Type", "application/octet-stream"))
+        # Pass cookies through, rewritten for 127.0.0.1. X-Frame-Options / CSP
+        # are deliberately NOT relayed, so the page renders inside our frame.
+        try:
+            raw = r.raw.headers
+            cookies = raw.getlist("Set-Cookie") if hasattr(raw, "getlist") else []
+        except Exception:  # noqa: BLE001
+            cookies = []
+        if not cookies and "Set-Cookie" in r.headers:
+            cookies = [r.headers["Set-Cookie"]]
+        for sc in cookies:
+            self.send_header("Set-Cookie", _rewrite_set_cookie(sc))
+        loc = r.headers.get("Location")
+        if loc:
+            self.send_header("Location", loc[len(base):] if loc.startswith(base) else loc)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if method != "HEAD":
+            try:
+                self.wfile.write(data)
+            except OSError:
+                pass
+
+    def _hidden_pages(self):
+        """Discover the router's page routes (vendor-hidden ones included)."""
+        try:
+            c = self.state.read_client()
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e), "count": len(_FALLBACK_PAGES),
+                    "pages": _FALLBACK_PAGES}
+        base = c.base
+        found = {}
+
+        def addr(route, label=""):
+            route = "/" + route.lstrip("/")
+            if len(route) > 1 and route not in found:
+                found[route] = label or route.strip("/")
+
+        idx = ""
+        try:
+            idx = c.session.get(base + "/index.html", timeout=c.timeout).text
+        except Exception:  # noqa: BLE001
+            pass
+        srcs = re.findall(r'<script[^>]+src=["\\\']([^"\\\']+)["\\\']', idx)
+        blobs = []
+        for sref in srcs[:14]:
+            u = sref if sref.startswith("http") else base + "/" + sref.lstrip("/")
+            try:
+                t = c.session.get(u, timeout=c.timeout).text
+                if t:
+                    blobs.append(t[:1500000])
+            except Exception:  # noqa: BLE001
+                pass
+        hay = idx + "\n" + "\n".join(blobs)
+        for m in re.finditer(
+                r'path\s*:\s*["\\\'](/[A-Za-z0-9_\-/]*)["\\\']'
+                r'(?:[^}]{0,90}?name\s*:\s*["\\\']([A-Za-z0-9_\-]+)["\\\'])?', hay):
+            addr(m.group(1), m.group(2) or "")
+        for m in re.finditer(
+                r'name\s*:\s*["\\\']([A-Za-z0-9_\-]+)["\\\']'
+                r'[^}]{0,90}?path\s*:\s*["\\\'](/[A-Za-z0-9_\-/]*)["\\\']', hay):
+            addr(m.group(2), m.group(1))
+        for m in re.finditer(r'#(/[A-Za-z0-9_\-/]{2,})', hay):
+            addr(m.group(1))
+        pages = [{"route": r, "label": l,
+                  "hidden": bool(_HID_RE.search(r + " " + l))}
+                 for r, l in sorted(found.items())]
+        if len(pages) < 3:
+            have = {q["route"] for q in pages}
+            pages = pages + [p for p in _FALLBACK_PAGES if p["route"] not in have]
+        return {"ok": True, "base": base, "count": len(pages), "pages": pages}
+
     def do_GET(self):
         p = self.path.split("?", 1)[0]
         if self.lan_only and not (p.startswith("/files/")
@@ -1602,6 +1809,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._serve_received(p[len("/received/"):])
         elif p == "/api/tr069/received":
             self._json({"files": self._received_files()})
+        elif p == "/hidden":
+            self._send(200, _page("Hidden pages", _HIDDEN,
+                                  self.state.device_host))
+        elif p == "/api/hidden/pages":
+            self._json(self._hidden_pages())
+        elif _is_dev_path(p):
+            self._proxy("GET")
         else:
             self._send(404, b"not found")
 
@@ -2153,6 +2367,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._handle_cwmp()
         if p.startswith("/upload/"):  # some CPEs POST the Upload body
             return self._recv_upload(p[len("/upload/"):])
+        if _is_dev_path(p):            # SPA writes (reqproc/goform) -> the box
+            return self._proxy("POST")
         b = self._body()
         if p == "/api/login":
             self.state.username = (b.get("username", "") or "admin").strip() or "admin"
