@@ -61,6 +61,34 @@ come before invasive ones. Each vector of `INJECT_VECTORS` is its own provider,
 so a dead handler is a fallback rather than the end of the run. `needs_shell` on
 `agent.Step` still keeps non-routes (installing files) out of the ways in.
 
+## Talking to it (`/ws/solve`, `zlts20.assistant`)
+
+Auto solve is one click that runs to the end. The same engine also has a mouth:
+`GET /ws/solve` upgrades to a WebSocket, and every text frame is one command,
+answered with one line per frame and a blank line to end the answer. The panel
+under the terminal in the shell view uses it (`Ask the solver`), and it shares
+the recipes, the memory file and the rule that a transport only counts once a
+command ran on it - so a typed `solve` and the button cannot disagree.
+
+| command | what it does |
+| --- | --- |
+| `recon` | re-read the unit: transports, web surface, and over a shell its tools |
+| `plan` | show the route and each link's risk/cost/prerequisite before running |
+| `solve [name]` | run the plan, or only providers whose name matches |
+| `why` | the reason per route: failed, or the capability it was missing |
+| `build` | this unit's fingerprint and the last route remembered for it |
+| `learn` | everything remembered for this build |
+| `forget` | drop this build's memory |
+| `status` | what the last run did, step by step |
+| `help` | the list above |
+
+`plan` is the read-only one: it does not post anything to the unit, so an
+operator can see that a build would need the injection before agreeing to it.
+Free text that is not a command is answered as a question about this unit
+(capabilities and providers are matched by name); anything else points at
+`help`. Answers are deterministic: they are measurements or recipe declarations,
+never a guess that a shell exists.
+
 ## Patch and revert (`zlts20.onbox`)
 
 `patch_unit` installs the vendor files a unit's own boot hooks call but the

@@ -473,6 +473,19 @@ gap:14px;flex-wrap:wrap}
 .shellview #term{flex:1;min-height:0;height:auto;width:100%;padding:12px 12px 10px}
 .shellview .sh-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
 font-size:12px;color:var(--muted)}
+.shellview .ai{display:flex;flex-direction:column;gap:6px;
+border-top:1px solid var(--line2);padding-top:9px;min-height:120px;max-height:32vh}
+.shellview .ai-head{display:flex;align-items:center;gap:8px;font:600 10px var(--sans);
+letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+.shellview .ai-head .grow{flex:1}
+.shellview .ai-log{flex:1;min-height:70px;overflow:auto;background:var(--panel2);
+border:1px solid var(--line2);border-radius:6px;padding:8px 10px;white-space:pre-wrap;
+font:12px/1.5 "Cascadia Mono","JetBrains Mono",Consolas,monospace;color:var(--fg,#b7c0b9)}
+.shellview .ai-row{display:flex;gap:6px}
+.shellview .ai-row input{flex:1;background:var(--panel2);border:1px solid var(--line2);
+border-radius:6px;color:var(--fg,#b7c0b9);padding:7px 9px;
+font:12px "Cascadia Mono","JetBrains Mono",Consolas,monospace}
+.shellview .ai-row input:focus{outline:none;border-color:var(--accent)}
 /* status pill: a coloured dot + label; square to match the console corners */
 .connpill{display:inline-flex;align-items:center;gap:7px;font:600 11px var(--sans);
 padding:5px 11px;border:1px solid var(--line2);
@@ -933,6 +946,18 @@ _SHELL = r"""<div class="wrap shellview">
 <button class="sh-clear" onclick="termClear()" title="Clear screen (keeps the session)">Clear</button>
 </div>
 
+<div class="ai">
+<div class="ai-head"><span>Ask the solver</span><span class="sub" id="aistate">idle</span>
+<span class="grow"></span>
+<button onclick="aiClear()" title="Clear this transcript">Clear</button></div>
+<div class="ai-log" id="ailog"></div>
+<div class="ai-row">
+<input id="aiin" autocomplete="off" placeholder="recon, plan, solve, why, learn, help"
+ onfocus="aiConnect()" onkeydown="if(event.key==='Enter'){event.preventDefault();aiSend();}">
+<button class="pri" onclick="aiSend()" title="Send to the planner: same recipes and memory as Auto solve">Send</button>
+</div>
+</div>
+
 <div class="sh-foot">
 <span>Select text to copy</span><span>&middot;</span>
 <span><span class="kbd">Ctrl+Shift+V</span> or right-click to paste</span><span>&middot;</span>
@@ -1111,6 +1136,35 @@ async function listVectors(){
   }catch(e){term.write('\r\n\x1b[31m[vectors] '+String(e)+'\x1b[0m\r\n');}
   term.focus();
 }
+// --- solver socket: ask the planner about this unit --------------------
+// one line out, an answer streamed back. Same recipes, same memory and the
+// same rule as Auto solve: a transport only counts once a command ran on it.
+var AI=null;
+function aiState(t){var s=document.getElementById('aistate');if(s)s.textContent=t;}
+function aiLog(t){var l=document.getElementById('ailog');if(!l)return;
+  l.textContent+=(l.textContent?'\n':'')+t;l.scrollTop=l.scrollHeight;}
+function aiClear(){var l=document.getElementById('ailog');if(l)l.textContent='';}
+function aiConnect(){
+  if(AI&&(AI.readyState===0||AI.readyState===1))return;
+  var ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws/solve');
+  AI=ws;aiState('connecting');
+  ws.onopen=function(){aiState('ready');};
+  ws.onmessage=function(e){if(typeof e.data!=='string')return;
+    if(e.data===''){aiState('ready');return;}aiLog(e.data);};
+  ws.onclose=function(){if(AI===ws)AI=null;aiState('offline');};
+  ws.onerror=function(){try{ws.close();}catch(x){}};
+}
+function aiPush(t,tries){
+  aiConnect();
+  if(AI&&AI.readyState===1){aiLog('> '+t);aiState('thinking...');AI.send(t);return;}
+  if((tries||0)>=6){aiState('offline');aiLog('(no socket to the solver; press Send again)');return;}
+  setTimeout(function(){aiPush(t,(tries||0)+1);},400);
+}
+function aiSend(){
+  var i=document.getElementById('aiin');if(!i)return;
+  var t=i.value.trim();if(!t)return;i.value='';aiPush(t,0);
+}
+
 async function patchBox(){
   var msg='Patch this box?\n\nInstalls the vendor files this firmware\'s own boot scripts call but this build omits (telnetd, dropbear, rc.sshd), setting each path from the unit hooks rather than a model list, then sets the enable flags those hooks read and starts the daemons now.'
     +'\n\nThe files are the vendor binaries shipped in the app payload, unchanged and hash-checked on the unit. A build that already has them is left untouched.';
@@ -1878,6 +1932,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._ws_tr069()
         elif p == "/ws/shell":
             self._ws_shell()
+        elif p == "/ws/solve":
+            self._ws_solve()
         elif p.startswith("/vendor/"):
             self._serve_vendor(p[len("/vendor/"):])
         elif p == "/api/host":
@@ -3307,17 +3363,24 @@ class _Handler(BaseHTTPRequestHandler):
         return os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             ".cache", "solve", "known.json")
 
-    def _shell_solve(self, b):
-        """Auto solve: recon this unit, then let the planner decide.
+    def _solver_recon(self):
+        """Read-only recon of the connected unit, shared by button and chat."""
+        from zlts20 import recon
+        st = self.state
+        try:
+            return recon.collect(st.client, st.device_host,
+                                 source_ip=st.device_source or None)
+        except Exception as e:  # noqa: BLE001 - recon is never fatal
+            return {"errors": [str(e)], "caps": {}, "ports": {}, "web": {}}
 
-        Recon is read-only. From what it finds the planner picks a provider for
-        the goal (a transport that ran a command as root), composes a chain when
-        a capability is missing, and replaces a provider that answered nothing
-        with the next one that provides the same thing. What worked and what did
-        not is kept per build fingerprint, so the second unit of a build starts
-        from the answer instead of from a fixed ladder.
-        """
-        from zlts20 import agent, recon
+    def _adopt_shell(self, shell, transport):
+        """Take a verified shell into the console session."""
+        self.state.shell = shell
+        self.state.shell_transport = transport
+
+    def _solver_recipes(self, say):
+        """Every way into this unit, as recipes the planner can compose."""
+        from zlts20 import agent
         from zlts20 import shell as shmod
 
         st = self.state
@@ -3325,10 +3388,6 @@ class _Handler(BaseHTTPRequestHandler):
         src = st.device_source or None
         pw = st.password if st.password is not None else ""
         busybox_url = "http://%s/files/busybox" % self._file_base()
-        log = []
-
-        def say(msg):
-            log.append(msg)
 
         def verified(port, tr):
             return shmod._verify_shell(host, port, tr, password=pw,
@@ -3456,15 +3515,30 @@ class _Handler(BaseHTTPRequestHandler):
                 injection_runner(vec), requires=(agent.WEB,), risk=4,
                 cost=30.0 + 5.0 * i,
                 note=vec.get("changes") or "one injected command"))
+        return recipes
 
-        knowledge = agent.Knowledge(self._solve_knowledge_path(), log=say)
-        planner = agent.Planner(recipes, log=say, knowledge=knowledge)
+    def _shell_solve(self, b):
+        """Auto solve: recon this unit, then let the planner decide.
 
-        facts = agent.Facts(host=host, source_ip=src or "")
-        try:
-            found = recon.collect(get_client, host, source_ip=src)
-        except Exception as e:  # noqa: BLE001 - recon must not stop the solve
-            found = {"errors": [str(e)], "caps": {}, "ports": {}, "web": {}}
+        Recon is read-only. From what it finds the planner picks a provider for
+        the goal (a transport that ran a command as root), composes a chain when
+        a capability is missing, and replaces a provider that answered nothing
+        with the next one that provides the same thing. What worked and what did
+        not is kept per build fingerprint, so the second unit of a build starts
+        from the answer instead of from a fixed ladder.
+        """
+        from zlts20 import agent
+        from zlts20 import recon
+
+        st = self.state
+        log = []
+
+        def say(msg):
+            log.append(msg)
+
+        facts = agent.Facts(host=st.device_host,
+                            source_ip=st.device_source or "")
+        found = self._solver_recon()
         facts.build = found.get("fingerprint") or ""
         for cap, on in (found.get("caps") or {}).items():
             if on:
@@ -3472,6 +3546,8 @@ class _Handler(BaseHTTPRequestHandler):
         say("recon: %s" % recon.summary(found))
         for err in (found.get("errors") or [])[:3]:
             facts.note("recon: %s" % err)
+
+        knowledge = agent.Knowledge(self._solve_knowledge_path(), log=say)
         if facts.build:
             seen = knowledge.for_build(facts.build)
             if seen.get("chain"):
@@ -3480,14 +3556,15 @@ class _Handler(BaseHTTPRequestHandler):
             for name, why in (seen.get("failed") or {}).items():
                 say("memory: %s failed on this build before (%s)" % (name, why))
 
+        planner = agent.Planner(self._solver_recipes(say), log=say,
+                                knowledge=knowledge)
         res = planner.solve(facts)
-        route = res.get("chain") or []
         if res.get("ok"):
-            st.shell, st.shell_transport = res["shell"], res["transport"]
-            # Fingerprint from the shell too: version and tool set are only
-            # visible from inside, and that is what a later unit is matched on.
+            self._adopt_shell(res["shell"], res["transport"])
             try:
-                deeper = recon.collect(host=host, source_ip=src, shell=res["shell"])
+                deeper = recon.collect(host=st.device_host,
+                                       source_ip=st.device_source or None,
+                                       shell=res["shell"])
                 if deeper.get("fingerprint"):
                     facts.build = deeper["fingerprint"]
                     say("build: %s" % deeper["fingerprint"])
@@ -3500,8 +3577,72 @@ class _Handler(BaseHTTPRequestHandler):
             say("memory: not saved (%s)" % type(e).__name__)
         return {"ok": bool(res.get("ok")), "transport": res.get("transport") or "",
                 "log": log + planner.explain(res), "gaps": res.get("gaps") or [],
-                "plan": route, "build": facts.build,
+                "plan": res.get("chain") or [], "build": facts.build,
                 "error": "" if res.get("ok") else "no way in found on this unit"}
+
+    def _ws_solve(self):
+        """WebSocket: one command line in, reply lines out, about this unit.
+
+        The panel in the shell view talks to this. It is the same planner Auto
+        solve runs, with the same recipes and the same memory, so a `solve`
+        typed here and the button cannot disagree, and neither can accept a
+        transport that did not run a command.
+        """
+        key = self.headers.get("Sec-WebSocket-Key")
+        if not key:
+            return self._send(400, b"expected websocket")
+        acc = base64.b64encode(hashlib.sha1((key + _WS_GUID).encode()).digest()).decode()
+        try:
+            self.wfile.write(
+                b"HTTP/1.1 101 Switching Protocols\r\n"
+                b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                + ("Sec-WebSocket-Accept: %s\r\n\r\n" % acc).encode())
+            self.wfile.flush()
+        except OSError:
+            return
+        from zlts20 import agent
+        from zlts20 import assistant as asst
+
+        st = self.state
+        sock = self.connection
+        sock.settimeout(1.0)
+        buf = bytearray()
+
+        def send(text):
+            try:
+                _ws_send(sock, text)
+            except OSError:
+                raise SystemExit
+
+        chat = asst.Assistant(
+            recon=self._solver_recon,
+            recipes=self._solver_recipes,
+            knowledge=agent.Knowledge(self._solve_knowledge_path()),
+            apply_shell=self._adopt_shell,
+            host=st.device_host, source_ip=st.device_source or "")
+        send("solver ready on %s. type `help` for commands." % st.device_host)
+        try:
+            while True:
+                frame = _ws_recv_frame(sock, buf)
+                if frame is None:
+                    continue
+                op, payload = frame
+                if op == 0x8:
+                    break
+                if op not in (0x1, 0x2):
+                    continue
+                line = payload.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                try:
+                    chat.handle(line, send)
+                except SystemExit:
+                    break
+                except Exception as e:  # noqa: BLE001 - one command cannot kill the panel
+                    send("error: %s: %s" % (type(e).__name__, e))
+                send("")  # a blank line ends one answer
+        except OSError:
+            pass
 
     def _shell_exec(self, b):
         st = self.state

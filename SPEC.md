@@ -519,3 +519,23 @@ the build id. Verified with fakes: prerequisite composition, alternate provider
 after a failure, memory round trip and ranking, recon capabilities and a
 fingerprint stable per build but different per variant, the real handler
 adopting a verified shell, and a failure that explains all 11 routes.
+
+## 2026-12-04 - the solver answers over a websocket
+
+`GET /ws/solve` upgrades to a socket where each text frame is one command and
+the answer streams back one line per frame, ending with a blank line.
+`zlts20.assistant.Assistant` holds the conversation and none of the device
+knowledge: recon, plan, solve (optionally one named provider), why, build,
+learn, forget, status, help. It runs the same recipes and the same memory file
+as Auto solve, so the two cannot disagree, and `plan` sends nothing to the unit
+so a route can be inspected before it is attempted.
+
+The shell view gained an `Ask the solver` panel under the terminal: a transcript,
+an input with Enter to send, and a state line (ready, thinking, offline). It
+connects on focus and retries a bounded number of times, so a closed panel never
+spins.
+
+Verified with a real socket against the real handler: the upgrade returns 101,
+the banner arrives, and help, plan, why, learn and unknown input each answer
+correctly (plan reconnects reconnects the route from recon and shows the
+provider that provides shell).
