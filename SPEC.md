@@ -539,3 +539,22 @@ Verified with a real socket against the real handler: the upgrade returns 101,
 the banner arrives, and help, plan, why, learn and unknown input each answer
 correctly (plan reconnects reconnects the route from recon and shows the
 provider that provides shell).
+
+## 2026-12-04 - chat recon sees the shell the console already holds
+
+`_solver_recon` passes `_State.shell` into `recon.collect` when a session is
+open, under `shell_lock`, so `recon` in the chat panel reports exec, daemon, the
+surviving tools and `/tmp` instead of only the web surface. Without a session it
+is the old web-only read. Auto solve goes through the same helper, so the button
+and the chat still see one recon.
+
+Only a root session is used. `_shell_is_root` runs one `id -u` under the same
+lock; a session sitting at the `TZ login:` prompt (discovery can hand one back)
+answers every read with the login text, which would key the memory to a build the
+unit is not, so it is skipped and the recon stays web-only.
+
+Verified with fakes (root session gives exec + daemon and a different build id;
+a login-prompt session gives exactly the no-shell reading) and live: `recon` in
+`/ws/solve` on the connected unit reported tools telnetd/busybox/dropbear/wget/
+tftp, `/tmp exec yes`, capabilities daemon + exec + web + web_pages, and `plan`
+kept the route at the existing daemon.

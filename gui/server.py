@@ -3399,13 +3399,47 @@ class _Handler(BaseHTTPRequestHandler):
         return os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             ".cache", "solve", "known.json")
 
+    @staticmethod
+    def _shell_is_root(sh) -> bool:
+        """Does this session really run as uid 0?
+
+        The same rule the solver uses on a transport: one command, and only its
+        own output counts. A shell at a login prompt answers with the prompt
+        text, so this is false rather than "unknown".
+        """
+        try:
+            return "0" in (sh.exec("id -u", settle=0.6) or "").split()
+        except Exception:  # noqa: BLE001 - a dead shell is simply not used
+            return False
+
     def _solver_recon(self):
-        """Read-only recon of the connected unit, shared by button and chat."""
+        """Read-only recon of the connected unit, shared by button and chat.
+
+        A shell the console already holds goes into the recon, so `recon` in the
+        chat reports the same capabilities Auto solve plans from (exec, daemon,
+        the surviving tools and /tmp) instead of only what the web surface
+        answers. The reads are taken under the session's shell lock, the one the
+        terminal uses, so they cannot interleave with a typed command. A stale
+        shell only loses its own facts: recon fails into `errors`.
+
+        Only a root session is used. A session sitting at the `TZ login:` prompt
+        (discovery can hand one back) answers every read with the login text, so
+        its readings would key the memory to a build this unit is not; that
+        session is skipped and the recon stays web-only, as before.
+        """
         from zlts20 import recon
         st = self.state
+        sh = st.shell
         try:
-            return recon.collect(st.client, st.device_host,
-                                 source_ip=st.device_source or None)
+            if sh is None:
+                return recon.collect(st.client, st.device_host,
+                                     source_ip=st.device_source or None)
+            with st.shell_lock:
+                if not self._shell_is_root(sh):
+                    sh = None
+                return recon.collect(st.client, st.device_host,
+                                     source_ip=st.device_source or None,
+                                     shell=sh)
         except Exception as e:  # noqa: BLE001 - recon is never fatal
             return {"errors": [str(e)], "caps": {}, "ports": {}, "web": {}}
 

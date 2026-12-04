@@ -72,7 +72,7 @@ command ran on it - so a typed `solve` and the button cannot disagree.
 
 | command | what it does |
 | --- | --- |
-| `recon` | re-read the unit: transports, web surface, and over a shell its tools |
+| `recon` | re-read the unit: transports, web surface, and when the console holds a shell, its tools and `/tmp` |
 | `plan` | show the route and each link's risk/cost/prerequisite before running |
 | `solve [name]` | run the plan, or only providers whose name matches |
 | `why` | the reason per route: failed, or the capability it was missing |
@@ -81,6 +81,14 @@ command ran on it - so a typed `solve` and the button cannot disagree.
 | `forget` | drop this build's memory |
 | `status` | what the last run did, step by step |
 | `help` | the list above |
+
+`recon` reads the shell the console already has (`_State.shell`), under the same
+lock the terminal uses, so the chat sees the same capabilities Auto solve plans
+from - exec, daemon, the surviving tools, `/tmp` - rather than the web surface
+alone. With no session open it falls back to a web-only recon. Only a session
+that answers `id -u` with 0 is used: a shell left at the `TZ login:` prompt
+would put its own login text into the readings and key the memory to a build the
+unit is not, so it is skipped and the recon stays web-only.
 
 `plan` is the read-only one: it does not post anything to the unit, so an
 operator can see that a build would need the injection before agreeing to it.
