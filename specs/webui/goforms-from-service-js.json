@@ -1,0 +1,496 @@
+{
+ "SET_W13_WLAN": [
+  "MAX_Access_num",
+  "broadcastSsidEnabled",
+  "isTest",
+  "security_mode",
+  "selectedChannel",
+  "ssid",
+  "w13_lan_ip",
+  "wifiEnabled",
+  "wifiMode",
+  "wifi_11n_cap"
+ ],
+ "SET_WIFI_SSID1_SETTINGS": [
+  "MAX_Access_num",
+  "NoForwarding",
+  "WEP4Select",
+  "broadcastSsidEnabled",
+  "cipher",
+  "isTest",
+  "security_mode",
+  "show_qrcode_flag",
+  "ssid"
+ ],
+ "SET_WIFI_SSID3_SETTINGS": [
+  "MAX_Access_num3",
+  "NoForwarding",
+  "WEP4Select",
+  "broadcastSsidEnabled",
+  "cipher",
+  "isTest",
+  "security_mode",
+  "show_qrcode_flag",
+  "ssid"
+ ],
+ "SET_WIFI_SSID4_SETTINGS": [
+  "MAX_Access_num2",
+  "NoForwarding",
+  "WEP4Select",
+  "broadcastSsidEnabled",
+  "cipher",
+  "isTest",
+  "security_mode",
+  "show_qrcode_flag",
+  "ssid"
+ ],
+ "SET_WIFI_SSID5_SETTINGS": [
+  "MAX_Access_num4",
+  "NoForwarding",
+  "WEP4Select",
+  "broadcastSsidEnabled",
+  "cipher",
+  "isTest",
+  "security_mode",
+  "show_qrcode_flag",
+  "ssid"
+ ],
+ "SET_WIFI_SSID2_SETTINGS": [
+  "cipher",
+  "isTest",
+  "m_AuthMode",
+  "m_HideSSID",
+  "m_MAX_Access_num",
+  "m_NoForwarding",
+  "m_SSID",
+  "m_show_qrcode_flag"
+ ],
+ "SET_WIFI_INFO": [
+  "CSRFToken",
+  "MAX_Access_num",
+  "countryCode",
+  "getCurrentlyAttachedDevicesInfo",
+  "isTest",
+  "m_MAX_Access_num",
+  "setWifiBasicMultiSSIDSwitch2",
+  "wifiEnabled",
+  "wifiMode",
+  "wifiOrder",
+  "wifi_channel_selection_dcs",
+  "wifi_channel_selection_times"
+ ],
+ "SET_WIFI_INFO2": [
+  "attachedDevices",
+  "getAttachedCableDevices",
+  "getCurrentlyAttachedDevicesInfo",
+  "isTest"
+ ],
+ "SCAN_NETWORK": [
+  "CSRFToken",
+  "connectStatus",
+  "data_counter",
+  "getConnectionInfo",
+  "limitVolumeEnable",
+  "limitVolumePercent",
+  "limitVolumeType",
+  "networkType",
+  "rj45ConnectStatus",
+  "show_ussd_quick_button"
+ ],
+ "SET_NETWORK": [
+  "NetworkNumber",
+  "Rat",
+  "isTest",
+  "nSubrat",
+  "savePhoneBook"
+ ],
+ "APN_PROC_EX": [
+  "apn_mode",
+  "dns_mode",
+  "index",
+  "ipv6_ppp_auth_mode",
+  "ipv6_ppp_username",
+  "ipv6_wan_apn",
+  "isTest",
+  "main_nat",
+  "pdp_type",
+  "ppp_auth_mode",
+  "ppp_passwd",
+  "ppp_username",
+  "prefer_dns_manual",
+  "profile_name",
+  "standby_dns_manual",
+  "w_standby_dns_manual",
+  "wan_apn"
+ ],
+ "APN_PROC": [
+  "addOrEditApn",
+  "addOrEditApn2",
+  "apn_mode",
+  "dns_mode",
+  "index",
+  "main_nat",
+  "ppp_auth_mode",
+  "ppp_passwd",
+  "ppp_username",
+  "prefer_dns_manual",
+  "profile_name",
+  "w_standby_dns_manual",
+  "wan_apn"
+ ],
+ "LOGIN": [
+  "CSRFToken",
+  "default",
+  "password",
+  "username"
+ ],
+ "SEND_SMS": [
+  "ID",
+  "MessageBody",
+  "Number",
+  "encode_type",
+  "saveSMS",
+  "sms_time"
+ ],
+ "SAVE_SMS": [
+  "Index",
+  "SMSMessage",
+  "SMSNumber",
+  "deleteAllMessages",
+  "draft_group_id",
+  "encode_type",
+  "sms_time"
+ ],
+ "ALL_DELETE_SMS": [
+  "deleteMessage",
+  "which_cgi"
+ ],
+ "DELETE_SMS": [
+  "isTest",
+  "msg_id",
+  "setSmsRead"
+ ],
+ "SET_MSG_READ": [
+  "data_per_page",
+  "getSMSDeliveryReport",
+  "getSmsCapability",
+  "isTest",
+  "messages",
+  "msg_id",
+  "page",
+  "resetNewSmsReceivedVar",
+  "resetSmsReportReceivedVar"
+ ],
+ "ENABLE_PIN": [
+  "changePin",
+  "disablePin",
+  "getLanInfo"
+ ],
+ "DISABLE_PIN": [
+  "changePin",
+  "getLanInfo"
+ ],
+ "REMOVE_WHITE_SITE": [
+  "getTimeLimited",
+  "ids",
+  "isTest",
+  "name",
+  "saveSiteWhite",
+  "site",
+  "t"
+ ],
+ "ADD_WHITE_SITE": [
+  "getTimeLimited",
+  "isTest",
+  "name",
+  "saveTimeLimited",
+  "site",
+  "t"
+ ],
+ "SAVE_TIME_LIMITED": [
+  "getFlow",
+  "getPortForward",
+  "t",
+  "time_limited"
+ ],
+ "GOFORM_HTTPSHARE_CHECK_FILE": [
+  "getQuickSettingInfo",
+  "path_SD_CARD"
+ ],
+ "QUICK_SETUP": [
+  "APN_name",
+  "CSRFToken",
+  "Encryption_Mode_hid",
+  "Profile_Name",
+  "SSID_Broadcast",
+  "SSID_name",
+  "WPA_ENCRYPTION_hid",
+  "WPA_PreShared_Key",
+  "apn_mode",
+  "ppp_auth_mode",
+  "ppp_passwd",
+  "ppp_username",
+  "security_shared_mode",
+  "wep_default_key"
+ ],
+ "QUICK_SETUP_EX": [
+  "CSRFToken",
+  "Encryption_Mode_hid",
+  "SSID_Broadcast",
+  "SSID_name",
+  "apn_mode",
+  "index",
+  "ipv6_ppp_auth_mode",
+  "ipv6_ppp_passwd",
+  "ipv6_ppp_username",
+  "ipv6_wan_apn",
+  "pdp_type",
+  "ppp_auth_mode",
+  "ppp_passwd",
+  "ppp_username",
+  "profile_name",
+  "security_shared_mode",
+  "wan_apn"
+ ],
+ "SET_WIFI_COVERAGE": [
+  "getUpnpSetting",
+  "setUpnpSetting"
+ ],
+ "UPNP_SETTING": [
+  "setNatSetting",
+  "setPolarityReversa"
+ ],
+ "NAT_SETTING": [
+  "getNatSetting",
+  "setPolarityReversa"
+ ],
+ "POLARITY_REVERSAL": [
+  "getDmzSetting",
+  "getNatSetting"
+ ],
+ "DMZ_SETTING": [
+  "getDeviceInfo",
+  "getSSIDPwdRuless",
+  "isTest"
+ ],
+ "DATA_LIMIT_SETTING": [
+  "CSRFToken",
+  "alertDataReach",
+  "data_remind_sms_switch",
+  "data_volume_limit_switch",
+  "limitDataMonth"
+ ],
+ "SET_TRAFFIC_WAN_LIMIT": [
+  "flow_beyond_threshold",
+  "flow_rate_limit_down",
+  "flow_rate_limit_unit",
+  "flow_rate_limit_up",
+  "getUSSDResponse",
+  "isTest",
+  "setStartWanLimit"
+ ],
+ "SET_START_WAN_LIMIT": [
+  "USSD_operator",
+  "USSD_reply_number",
+  "USSD_send_number",
+  "flow_beyond_threshold",
+  "getUSSDResponse",
+  "isTest"
+ ],
+ "USSD_PROCESS": [
+  "CSRFToken",
+  "USSDReplyCancel",
+  "USSD_operator",
+  "USSD_reply_number",
+  "USSD_send_number",
+  "error",
+  "getNetworkUnlockTimes",
+  "isTest",
+  "success",
+  "unlockNetwork",
+  "unlock_network_code"
+ ],
+ "UNLOCK_NETWORK": [
+  "cmd",
+  "getAPStationBasic",
+  "getHotspotList",
+  "isTest",
+  "unlock_network_code"
+ ],
+ "WIFI_MAC_FILTER": [
+  "CSRFToken",
+  "getFastbootSetting",
+  "isTest",
+  "need_hard_reboot",
+  "setFastbootSetting",
+  "t"
+ ],
+ "MGMT_CONTROL_POWER_ON_SPEED": [
+  "mgmt_quicken_power_on",
+  "restart",
+  "switchPortForLog",
+  "t",
+  "timerUpdaterEnable",
+  "turnOffDevice"
+ ],
+ "ADD_DEVICE": [
+  "checkCurrentUserInChildGroup",
+  "isTest",
+  "mac",
+  "removeChildGroup",
+  "result",
+  "t"
+ ],
+ "DEL_DEVICE": [
+  "checkCurrentUserInChildGroup",
+  "editHostName",
+  "hostname",
+  "isTest",
+  "mac",
+  "result",
+  "t"
+ ],
+ "EDIT_HOSTNAME": [
+  "getHostNameList",
+  "getTsw",
+  "hostNameList",
+  "hostname",
+  "isTest",
+  "mac",
+  "t"
+ ],
+ "SAVE_TSW": [
+  "closeEnable",
+  "getFlagData",
+  "logFlag",
+  "logStatus",
+  "openEnable",
+  "reboot_log_save",
+  "t",
+  "voip_log_status"
+ ],
+ "FLOW_CALIBRATION_MANUAL": [
+  "calibration_way",
+  "getCurrentUpgradeState",
+  "getParams",
+  "getUpgradeResult",
+  "t"
+ ],
+ "IF_UPGRADE": [
+  "addTimerThings",
+  "getMandatory",
+  "getNewVersionInfo",
+  "getPackSizeInfo",
+  "removeTimerThings"
+ ],
+ "STATIC_IP": [
+  "isTest",
+  "portSettings",
+  "setStaticRoute",
+  "t"
+ ],
+ "PORT_SETTINGS": [
+  "getStaticRoute",
+  "isTest",
+  "setStaticRoute",
+  "t"
+ ],
+ "ACL_SETTING": [
+  "backupData",
+  "isHideSMS",
+  "isTest",
+  "setWpsEnable",
+  "t"
+ ],
+ "tcpdump_upload": [
+  "getTrapInfo",
+  "tcpdumpData",
+  "tcpdump_state_flag",
+  "tz_tcpdump_interface"
+ ],
+ "HTTPS_SWITCH_PORT_SETTINGS": [
+  "dialog_hotline_str",
+  "getDigitmap",
+  "getHotline",
+  "httpsPortSettings",
+  "isTest",
+  "t"
+ ],
+ "HTTPS_PORT_SETTINGS": [
+  "dialog_hotline_str",
+  "digitmap_str",
+  "digitmap_switch",
+  "getDigitmap",
+  "getHotline",
+  "isTest",
+  "t"
+ ],
+ "GLOBE_SET_PARENTAL_CONTROL": [
+  "CSRFToken",
+  "data",
+  "error",
+  "getCellList",
+  "isTest",
+  "success"
+ ],
+ "UNLOCK_CELL_LIST": [
+  "getCellInfo",
+  "isAllowLock",
+  "isTest",
+  "lock_4g_cell_num",
+  "setCellInfo",
+  "stay_cell_time",
+  "t"
+ ],
+ "LOCK_CELL_LIST": [
+  "addCellList",
+  "getImsiInfo",
+  "isTest",
+  "setImsiClear",
+  "t"
+ ],
+ "MANUAL_ADD_CELLID": [
+  "getImsiInfo",
+  "isTest",
+  "setImsiClear",
+  "setStayTime",
+  "stay_time",
+  "t"
+ ],
+ "CLEAR_IMSI": [
+  "getImsiInfo",
+  "getWanRestriction",
+  "isTest",
+  "setStayTime",
+  "stay_time",
+  "t"
+ ],
+ "LOCK_STAY_TIME": [
+  "getWanRestriction",
+  "isTest",
+  "setWanRestriction",
+  "t"
+ ],
+ "SET_ANTENNA_MODE": [
+  "getSimSetting",
+  "isTest",
+  "setSimSetting",
+  "sim_in_use",
+  "sim_switch_mode",
+  "t"
+ ],
+ "SET_SIM_SETTING": [
+  "getMTU",
+  "getP21KBandShow",
+  "isTest",
+  "mtu",
+  "setMTU",
+  "t"
+ ],
+ "MOBILE_DATA_SETTINGS": [
+  "getShowUSSDQuickButton",
+  "isTest",
+  "show_ussd_quick_button",
+  "t"
+ ]
+}

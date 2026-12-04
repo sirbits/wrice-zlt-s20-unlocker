@@ -422,3 +422,27 @@ state wiring, `POST /api/shell/bootstrap` answers `{"ok": true, "transport":
 "telnet:4719"}` on box2 without spending an injection (telnet was already
 good), and `injection_attempted` flips to true with its hint after the attempt
 is marked.
+
+### Injection is a list, not one handler (2026-12-04)
+
+The unit's SPA is the ground truth for its own endpoint surface, and it is a
+plain static asset: `/js/main.js` names the modules and `/js/service.js` (177 kB,
+no login) carries 59 goformIds with their fields. Census saved to
+`specs/webui/goforms-from-service-js.json`, rationale in
+`docs/injection-vectors.md`.
+
+- `shell.INJECT_VECTORS` holds seven handlers that paste a field into a shell,
+  each with what its write leaves behind. `REMOVE_WHITE_SITE` stays first: it is
+  the measured one and inert by construction.
+- `inject_cmd` / `inject_steps` take an optional vector; the payload is still one
+  `$(a)$(b)` chain, since the handlers drop `;` and `&&`.
+- `bootstrap_shell` walks the list until a shell verifies, waiting for the web
+  port between attempts (a previous attempt may have rebooted the unit), and
+  returns `attempts` plus the `vector` that answered.
+- Console: `GET /api/shell/vectors` and a `Vectors` button list the table;
+  `POST /api/shell/bootstrap` accepts `{"vector": "NAME"}` to pin one.
+
+Verified with fakes: a dead primary handler falls through to the second channel
+and reports `vector=GOFORM_HTTPSHARE_CHECK_FILE`; seven dead handlers report all
+seven attempts and no transport. The live endpoint lists the seven, and the
+served page carries the button and the attempt printing.

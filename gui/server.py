@@ -139,6 +139,9 @@ class _State:
         # its own: an explicit request asks for it, and it gets exactly one try
         # per device for the life of this process.
         self.inject_tried: set = set()
+        # The last bootstrap result, so the endpoint can show which injection
+        # channel answered and what each attempt left behind.
+        self.last_bootstrap: Dict = {}
         self.lock = threading.Lock()
         self.shell = None                  # the one device shell, shared
         self.shell_transport = ""
@@ -898,6 +901,7 @@ _SHELL = r"""<div class="wrap shellview">
 <button class="pri" id="recon" onclick="userConnect()">Reconnect</button>
 <button id="enbtn" onclick="enableShell()" title="Set the persisted daemon flag and reboot (survives future reboots)">Enable telnet (reboot)</button>
 <button id="bootbtn" onclick="bootstrapBox()" title="Last resort on a build with no daemon at all: one whitelist-injection POST to start a root shell. Reboots the unit, writes only /tmp, runs once per device and only when you click this">Bootstrap (injection)</button>
+<button id="vecbtn" onclick="listVectors()" title="Show every injection channel this toolkit knows and what each one leaves behind; the bootstrap walks them in this order until a shell answers">Vectors</button>
 <button id="patchbtn" onclick="patchBox()" title="Install the vendor files this firmware's boot hooks call but this build omits, then set the flags they read">Patch box...</button>
 <span class="grow"></span>
 <span id="st" class="sub" style="margin:0"></span>
@@ -1051,10 +1055,20 @@ async function bootstrapBox(){
   if(!confirm(msg)){term.write('\r\n[bootstrap] cancelled.\r\n');term.focus();return;}
   term.write('\r\n[bootstrap] sending the single injection...\r\n');
   var d=await post('/api/shell/bootstrap',{});
-  if(d.ok){term.write('\x1b[32m[bootstrap] '+String(d.transport||'shell')+' up and verified\x1b[0m\r\n');userConnect();}
+  (d.attempts||[]).forEach(function(a){term.write('\x1b[2m  '+String(a.goform)+' . '+String(a.field)+' -> '+String(a.result)+'  ('+String(a.changes||'')+')\x1b[0m\r\n');});
+  if(d.ok){term.write('\x1b[32m[bootstrap] '+String(d.transport||'shell')+' up and verified'+(d.vector?' via '+d.vector:'')+'\x1b[0m\r\n');userConnect();}
   else{term.write('\x1b[31m[bootstrap] failed: '+String(d.error||'unknown').replace(/[<>]/g,'')+'\x1b[0m\r\n');
     if(String(d.error||'').indexOf('already attempted')>=0){var bb=document.getElementById('bootbtn');
       if(bb){bb.disabled=true;bb.title='Injection already attempted once on this device in this session';}}}
+  term.focus();
+}
+async function listVectors(){
+  try{var d=await (await fetch('/api/shell/vectors')).json();
+    if(!d.ok||!d.vectors){term.write('\r\n\x1b[31m[vectors] not available\x1b[0m\r\n');return;}
+    term.write('\r\n\x1b[1m[vectors]\x1b[0m the bootstrap tries these in order until a shell answers:\r\n');
+    d.vectors.forEach(function(v,i){term.write('  '+(i+1)+'. '+String(v.goform)+' . '+String(v.field)+'\r\n     \x1b[2m'+String(v.changes||'')+'\x1b[0m\r\n');});
+    if(d.attempted)term.write('  \x1b[2m(injection already attempted once on this device in this session)\x1b[0m\r\n');
+  }catch(e){term.write('\r\n\x1b[31m[vectors] '+String(e)+'\x1b[0m\r\n');}
   term.focus();
 }
 async function patchBox(){
@@ -1576,6 +1590,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(self._drivers_status())
         elif p == "/api/shell/methods":
             self._json(self._shell_methods())
+        elif p == "/api/shell/vectors":
+            self._json(self._shell_vectors())
         elif p == "/api/device/host":
             self._json(self._device_host_get())
         elif p == "/api/tr069/state":
@@ -3208,7 +3224,18 @@ class _Handler(BaseHTTPRequestHandler):
             shmod.probe_port(host, 80, timeout=0.6, source_ip=src)
             or shmod.probe_port(host, 4719, timeout=0.6, source_ip=src))}
 
-    def _ensure_device_shell(self, *, injection: bool = False):
+    def _shell_vectors(self):
+        """The injection channels this toolkit knows, in the order it tries them."""
+        from zlts20 import shell as shmod
+        return {"ok": True,
+                "attempted": (self.state.cred_key()
+                              in getattr(self.state, "inject_tried", set())),
+                "vectors": [{"goform": v["goform"], "field": v["field"],
+                             "changes": v.get("changes", "")}
+                            for v in shmod.INJECT_VECTORS]}
+
+    def _ensure_device_shell(self, *, injection: bool = False,
+                             vector: Optional[str] = None):
         """The one shell for this device: opened on demand, then reused.
 
         Every view used to open its own telnet per operation, so the unit saw a
@@ -3276,7 +3303,9 @@ class _Handler(BaseHTTPRequestHandler):
                 try:
                     res = shmod.bootstrap_shell(
                         st.client(), host, source_ip=src, password=pw or "",
-                        busybox_url="http://%s/files/busybox" % self._file_base())
+                        busybox_url="http://%s/files/busybox" % self._file_base(),
+                        vectors=([shmod.vector_by_name(vector)] if vector else None))
+                    st.last_bootstrap = res
                     if res.get("transport"):
                         tr = res["transport"]
                         sh = shmod.open_shell(host, tr, username="root",
@@ -3300,16 +3329,27 @@ class _Handler(BaseHTTPRequestHandler):
         return self._ensure_device_shell(injection=injection)
 
     def _shell_bootstrap(self, b):
-        """Explicit request for the injection bootstrap; one attempt per device."""
+        """Explicit request for the injection bootstrap; one attempt per device.
+
+        The attempt walks every injection channel until one starts a shell, and
+        reports them all back so the terminal can show which handler answered.
+        An optional ``vector`` pins a single channel by goform name.
+        """
+        vec = (b.get("vector") or "").strip() or None
         try:
-            sh = self._ensure_device_shell(injection=True)
+            sh = self._ensure_device_shell(injection=True, vector=vec)
             try:
                 sh.exec("", settle=0.2)
             finally:
                 sh.close()
-            return {"ok": True, "transport": self.state.shell_transport}
+            res = getattr(self.state, "last_bootstrap", None) or {}
+            return {"ok": True, "transport": self.state.shell_transport,
+                    "vector": res.get("vector"),
+                    "attempts": res.get("attempts") or []}
         except Exception as e:  # noqa: BLE001
-            return {"ok": False, "error": str(e)}
+            res = getattr(self.state, "last_bootstrap", None) or {}
+            return {"ok": False, "error": str(e),
+                    "attempts": res.get("attempts") or []}
 
     def _fs_list(self, b):
         from zlts20 import onbox
