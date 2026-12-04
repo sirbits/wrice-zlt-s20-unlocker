@@ -1610,9 +1610,9 @@ _HIDDEN = """
 <div class="card">
   <h3 style="margin:0 0 4px">Hidden &amp; advanced pages</h3>
   <div class="hint" style="margin-bottom:10px">A live view of the router's own
-   pages, including the ones the vendor menu hides. Use each page's own buttons
-   to change settings - they are saved on the box. If the frame shows a login,
-   sign in with this box's admin password.</div>
+   pages, including the ones the vendor menu hides, shown through the session
+   you are already signed in with - no second login. Use each page's own
+   buttons to change settings; they are saved on the box.</div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
     <select id="pgsel" style="min-width:240px"></select>
     <input id="pgroute" placeholder="/route or #/route" style="flex:1;min-width:150px">
