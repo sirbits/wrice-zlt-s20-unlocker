@@ -1013,6 +1013,11 @@ async function loadMethods(){try{var d=await (await fetch('/api/shell/methods'))
   ['telnet','adb','ssh'].forEach(function(t){
     var o=document.querySelector('#stype option[value="'+t+'"]');if(o)o.disabled=!ob[t];});
   window.__hasShell=!!d.has_shell;
+  // The one-shot injection is the only lever left on a daemon-less build, so
+  // show whether it is still available rather than letting the click fail.
+  var bb=document.getElementById('bootbtn');
+  if(bb){bb.disabled=!!d.injection_attempted;
+    bb.title=d.injection_attempted?'Injection already attempted once on this device in this session; restart the app or switch device to try again':'Last resort on a build with no daemon at all: one whitelist-injection POST to start a root shell. Reboots the unit, writes only /tmp, runs once per device and only when you click this';}
   if(!d.has_shell){
     document.getElementById('recon').disabled=true;
     document.getElementById('enbtn').disabled=true;
@@ -1020,7 +1025,9 @@ async function loadMethods(){try{var d=await (await fetch('/api/shell/methods'))
     document.getElementById('stype').disabled=true;
     setConn('noshell');
     term.write('\r\n\x1b[33m[shell] '+((d.no_shell_reason||'no root shell on this device')+'').replace(/[<>]/g,'')+'.\x1b[0m\r\n');
-    term.write('\x1b[2mDevice reads and unlock still work over the web API; the root terminal is not available on this variant.\x1b[0m\r\n');
+    term.write('\x1b[2mDevice reads and unlock still work over the web API.\x1b[0m\r\n');
+    if(d.injection_attempted)term.write('\x1b[2mThe injection bootstrap was already tried once on this device.\x1b[0m\r\n');
+    else term.write('\x1b[2mThis variant ships no daemon; click Bootstrap (injection) to try once through the web API.\x1b[0m\r\n');
     return false;
   }
   // if the selected transport got disabled, fall to the first obtainable one
@@ -1045,7 +1052,9 @@ async function bootstrapBox(){
   term.write('\r\n[bootstrap] sending the single injection...\r\n');
   var d=await post('/api/shell/bootstrap',{});
   if(d.ok){term.write('\x1b[32m[bootstrap] '+String(d.transport||'shell')+' up and verified\x1b[0m\r\n');userConnect();}
-  else term.write('\x1b[31m[bootstrap] failed: '+String(d.error||'unknown').replace(/[<>]/g,'')+'\x1b[0m\r\n');
+  else{term.write('\x1b[31m[bootstrap] failed: '+String(d.error||'unknown').replace(/[<>]/g,'')+'\x1b[0m\r\n');
+    if(String(d.error||'').indexOf('already attempted')>=0){var bb=document.getElementById('bootbtn');
+      if(bb){bb.disabled=true;bb.title='Injection already attempted once on this device in this session';}}}
   term.focus();
 }
 async function patchBox(){
@@ -2748,10 +2757,17 @@ class _Handler(BaseHTTPRequestHandler):
         reason = "" if has_shell else (
             "no root shell: this variant does not ship or allow enabling one"
             if failed else "device is not reachable on this link")
+        # The injection bootstrap is the last resort when no daemon is obtainable,
+        # and it is spent once per device, so the console has to be able to show
+        # that state instead of offering a button that can only fail.
+        attempted = self.state.cred_key() in getattr(self.state, "inject_tried", set())
         return {"ok": True, "reachable": reachable, "rtt": rtt, "link": link,
                 "recommended": rec, "has_shell": has_shell,
                 "obtainable": obtainable,
                 "open": {"telnet": bool(telnet), "ssh": bool(ssh), "adb": bool(adb)},
+                "injection_attempted": attempted,
+                "injection_hint": ("" if not attempted else
+                                   "injection already attempted once on this device"),
                 "no_shell_reason": reason}
 
     def _link_type(self, host):

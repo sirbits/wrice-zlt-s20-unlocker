@@ -401,3 +401,24 @@ response write hit WinError 10053. Nothing had failed; the peer was gone.
 Verified against a live server: four clients that reset right after sending a
 request and one that resets mid-body now log nothing, and the next request is
 still served normally.
+
+### Every added piece has a control (2026-12-03)
+
+Audit of what the recent work added, and where it is reachable from the
+console (not just a Python function):
+
+| capability | surface |
+| --- | --- |
+| injection bootstrap | Shell view, `Bootstrap (injection)` button -> `POST /api/shell/bootstrap` |
+| one attempt per device | same button; `/api/shell/methods` now returns `injection_attempted` and the page disables the button with that reason |
+| single-shot chain | only inside the bootstrap, no separate control by design |
+| ssh with the old kex | Shell view transport selector -> `SSH`, which opens `/ws/shell?transport=ssh` |
+| password prompt | appears in the terminal itself when a root login is not automatic, on both transports |
+| root login ladder | every shell open (terminal, Files, Firmware, Unlock) |
+| disconnect instead of traceback | not a control: the console just stops printing a stack |
+
+Measured on a live server: the served `/shell` html contains the button and its
+state wiring, `POST /api/shell/bootstrap` answers `{"ok": true, "transport":
+"telnet:4719"}` on box2 without spending an injection (telnet was already
+good), and `injection_attempted` flips to true with its hint after the attempt
+is marked.
