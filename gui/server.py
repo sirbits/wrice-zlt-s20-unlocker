@@ -3302,17 +3302,22 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e), "log": []}
 
-    def _shell_solve(self, b):
-        """Auto solve: recon this unit, then use every way in it allows.
+    def _solve_knowledge_path(self):
+        """Where the solver remembers builds (per install, not per device)."""
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            ".cache", "solve", "known.json")
 
-        The mechanisms are the ones this toolkit already trusts - a daemon that
-        is already listening, the web flag, the injection bootstrap, the AT
-        passthrough - but the ORDER is decided from what recon finds rather
-        than fixed, and a transport is only accepted once a command has run over
-        it. When nothing works the answer is the exact gap, per mechanism.
+    def _shell_solve(self, b):
+        """Auto solve: recon this unit, then let the planner decide.
+
+        Recon is read-only. From what it finds the planner picks a provider for
+        the goal (a transport that ran a command as root), composes a chain when
+        a capability is missing, and replaces a provider that answered nothing
+        with the next one that provides the same thing. What worked and what did
+        not is kept per build fingerprint, so the second unit of a build starts
+        from the answer instead of from a fixed ladder.
         """
-        import time
-        from zlts20 import agent
+        from zlts20 import agent, recon
         from zlts20 import shell as shmod
 
         st = self.state
@@ -3320,14 +3325,17 @@ class _Handler(BaseHTTPRequestHandler):
         src = st.device_source or None
         pw = st.password if st.password is not None else ""
         busybox_url = "http://%s/files/busybox" % self._file_base()
-        log: list = []
+        log = []
 
-        def say(msg: str) -> None:
+        def say(msg):
             log.append(msg)
 
-        def verified(port: int, tr: str):
+        def verified(port, tr):
             return shmod._verify_shell(host, port, tr, password=pw,
                                        source_ip=src)
+
+        def get_client():
+            return st.client()
 
         def step_existing(facts):
             for tr, ports in (("telnet", shmod.TELNET_PORTS),
@@ -3340,12 +3348,13 @@ class _Handler(BaseHTTPRequestHandler):
                 if sh is not None:
                     return agent.StepResult(True, "%s answered on %d" % (tr, port),
                                             shell=sh, transport=tr,
-                                            facts={"daemon": True})
+                                            facts={"daemon": True},
+                                            grants=(agent.SHELL,))
             return agent.StepResult(False, "no daemon answered a command")
 
         def step_web_flag(facts):
             try:
-                shmod.set_secure(st.client(), telnet=True, ssh=True)
+                shmod.set_secure(get_client(), telnet=True, ssh=True)
             except Exception as e:  # noqa: BLE001
                 return agent.StepResult(False, "flag goform refused: %s" % e)
             end = time.time() + 20.0
@@ -3358,56 +3367,140 @@ class _Handler(BaseHTTPRequestHandler):
                         if sh is not None:
                             return agent.StepResult(
                                 True, "flag took effect, %s on %d" % (tr, port),
-                                shell=sh, transport=tr, facts={"flag": True})
+                                shell=sh, transport=tr, facts={"flag": True},
+                                grants=(agent.SHELL,))
                 time.sleep(1.5)
             return agent.StepResult(
                 False, "flag written but no daemon started: the build ships none "
                        "or wants a reboot", facts={"flag": True})
 
-        def step_inject(facts):
-            res = shmod.bootstrap_shell(st.client(), host, busybox_url=busybox_url,
-                                        password=pw, source_ip=src)
-            tr = res.get("transport") or ""
-            if not tr:
-                return agent.StepResult(False, res.get("error") or "injection failed")
-            sh = shmod.open_shell(host, tr, username="root", password=pw,
-                                  source_ip=src)
-            if "1" in (sh.exec("echo $((0+1))", settle=0.5) or ""):
-                return agent.StepResult(True, "injected busybox shell via %s" % tr,
-                                        shell=sh, transport=tr,
-                                        facts={"injection": True})
-            sh.close()
-            return agent.StepResult(False, "injection reported %s but no command ran" % tr)
-
         def step_at(facts):
             from zlts20 import webtools
-            res = webtools.start_shell(st.client(), host, source_ip=src)
+            res = webtools.start_shell(get_client(), host, source_ip=src)
             if not res.get("ok"):
-                return agent.StepResult(False, res.get("error") or "AT passthrough failed")
+                return agent.StepResult(False, res.get("error")
+                                        or "AT passthrough failed")
             sh = verified(int(res.get("port") or 0), "telnet")
             if sh is not None:
                 return agent.StepResult(True, "AT %s started the daemon"
                                         % res.get("command"), shell=sh,
-                                        transport="telnet", facts={"at": True})
+                                        transport="telnet", facts={"at": True},
+                                        grants=(agent.SHELL,))
             return agent.StepResult(False, "AT accepted the verb but no shell answered")
 
-        steps = [
-            agent.Step("existing daemon", step_existing, risk=1, cost=4.0),
-            agent.Step("web flag", step_web_flag, risk=2, cost=22.0),
-            agent.Step("at passthrough", step_at, risk=3, cost=18.0),
-            agent.Step("injection", step_inject, risk=4, cost=45.0,
-                       note="one POST, volatile /tmp only"),
+        def step_reboot(facts):
+            """The persisted flag plus a reboot: deterministic, but it reboots."""
+            res = shmod.reboot_apply(get_client(), host, want_ssh=True)
+            port = 0
+            tr = ""
+            end = time.time() + 30.0
+            while time.time() < end and not port:
+                for name, ports in (("telnet", shmod.TELNET_PORTS),
+                                    ("ssh", shmod.SSH_PORTS)):
+                    port = shmod.first_open(host, ports, source_ip=src)
+                    if port:
+                        tr = name
+                        break
+                if not port:
+                    time.sleep(2.0)
+            if not port:
+                return agent.StepResult(False, res.get("error")
+                                        or "rebooted but no daemon came up")
+            sh = verified(port, tr)
+            if sh is not None:
+                return agent.StepResult(True, "flag + reboot gave %s on %d"
+                                        % (tr, port), shell=sh, transport=tr,
+                                        grants=(agent.SHELL,))
+            return agent.StepResult(False, "port %d opened but no command ran" % port)
+
+        def injection_runner(vec):
+            """One vector as its own provider, so a dead handler is a fallback."""
+            def run(facts):
+                res = shmod.bootstrap_shell(get_client(), host,
+                                            busybox_url=busybox_url, password=pw,
+                                            source_ip=src, vectors=[vec])
+                tr = res.get("transport") or ""
+                if not tr:
+                    return agent.StepResult(False, res.get("error")
+                                            or "%s gave nothing" % vec["goform"])
+                sh = shmod.open_shell(host, tr, username="root", password=pw,
+                                      source_ip=src)
+                if "1" in (sh.exec("echo $((0+1))", settle=0.5) or ""):
+                    return agent.StepResult(True, "shell via %s" % vec["goform"],
+                                            shell=sh, transport=tr,
+                                            grants=(agent.SHELL,))
+                try:
+                    sh.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                return agent.StepResult(False, "%s reported %s but no command ran"
+                                        % (vec["goform"], tr))
+            return run
+
+        recipes = [
+            agent.Recipe("existing daemon", agent.SHELL, step_existing,
+                         risk=1, cost=4.0),
+            agent.Recipe("web flag", agent.SHELL, step_web_flag,
+                         requires=(agent.WEB,), risk=2, cost=22.0,
+                         note="daemon flag, no reboot"),
+            agent.Recipe("at passthrough", agent.SHELL, step_at,
+                         requires=(agent.AT,), risk=3, cost=18.0,
+                         note="vendor AT verb starts the shipped daemon"),
+            agent.Recipe("flag + reboot", agent.SHELL, step_reboot,
+                         requires=(agent.WEB,), risk=5, cost=150.0,
+                         note="persisted flag, needs a boot"),
         ]
-        solver = agent.Solver(steps, log=say)
+        for i, vec in enumerate(shmod.INJECT_VECTORS):
+            recipes.append(agent.Recipe(
+                "injection:%s" % vec["goform"], agent.SHELL,
+                injection_runner(vec), requires=(agent.WEB,), risk=4,
+                cost=30.0 + 5.0 * i,
+                note=vec.get("changes") or "one injected command"))
+
+        knowledge = agent.Knowledge(self._solve_knowledge_path(), log=say)
+        planner = agent.Planner(recipes, log=say, knowledge=knowledge)
+
         facts = agent.Facts(host=host, source_ip=src or "")
-        say("recon: %s over %s; steps scored safest first"
-            % (host, src or "the default route"))
-        res = solver.solve(facts)
+        try:
+            found = recon.collect(get_client, host, source_ip=src)
+        except Exception as e:  # noqa: BLE001 - recon must not stop the solve
+            found = {"errors": [str(e)], "caps": {}, "ports": {}, "web": {}}
+        facts.build = found.get("fingerprint") or ""
+        for cap, on in (found.get("caps") or {}).items():
+            if on:
+                facts.grant(cap)
+        say("recon: %s" % recon.summary(found))
+        for err in (found.get("errors") or [])[:3]:
+            facts.note("recon: %s" % err)
+        if facts.build:
+            seen = knowledge.for_build(facts.build)
+            if seen.get("chain"):
+                say("memory: build %s was solved before via %s"
+                    % (facts.build, " -> ".join(seen["chain"])))
+            for name, why in (seen.get("failed") or {}).items():
+                say("memory: %s failed on this build before (%s)" % (name, why))
+
+        res = planner.solve(facts)
+        route = res.get("chain") or []
         if res.get("ok"):
             st.shell, st.shell_transport = res["shell"], res["transport"]
+            # Fingerprint from the shell too: version and tool set are only
+            # visible from inside, and that is what a later unit is matched on.
+            try:
+                deeper = recon.collect(host=host, source_ip=src, shell=res["shell"])
+                if deeper.get("fingerprint"):
+                    facts.build = deeper["fingerprint"]
+                    say("build: %s" % deeper["fingerprint"])
+            except Exception:  # noqa: BLE001 - post-solve recon is a bonus
+                pass
+        try:
+            knowledge.record(facts.build, res)
+            knowledge.save()
+        except Exception as e:  # noqa: BLE001 - memory never breaks a solve
+            say("memory: not saved (%s)" % type(e).__name__)
         return {"ok": bool(res.get("ok")), "transport": res.get("transport") or "",
-                "log": log + solver.explain(res),
-                "gaps": res.get("gaps") or [],
+                "log": log + planner.explain(res), "gaps": res.get("gaps") or [],
+                "plan": route, "build": facts.build,
                 "error": "" if res.get("ok") else "no way in found on this unit"}
 
     def _shell_exec(self, b):

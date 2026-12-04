@@ -493,3 +493,29 @@ leaving an already-y flag alone, cleared the record; solver ordered existing,
 web, at, injection, stopped at the first shell, contained a raising step, and
 reported 4 gaps when everything failed. Both routes exercised through the real
 handler. docs/solve-and-revert.md has the contract.
+
+## 2026-12-04 - the solver plans, remembers, and says what a build lacks
+
+`zlts20.agent` is now goal-directed rather than a scored ladder. Recon
+(`zlts20.recon`) reads what a unit still has: listening transports, whether the
+hidden web surface is served *and* answers, and over a shell the version, the
+httpd hash, whether /tmp executes, which daemons survived and where the nv tools
+are. That yields capability facts plus a build fingerprint, and two units of the
+same build share it.
+
+A `Recipe` provides a capability and may require others, so a route nobody wrote
+out can be composed (a spawn that needs `exec` plus an upload that provides it).
+`Planner` plans backwards from the goal, runs the first unmet link, replans after
+each answer, and replaces a failed provider with the next one that provides the
+same thing - which is how a build that dropped one goform still gets tried on
+the one it kept. `Knowledge` stores worked/failed per fingerprint in
+`gui/.cache/solve/known.json`: known-good first, known-bad last, never
+impossible. Every route that never ran is reported with the capability it
+wanted, so the failure on a stripped unit names the missing prerequisite.
+
+Console: Auto solve runs recon then the planner and adopts only a verified
+transport; the log shows recon, goal, plan, each attempt, the route taken and
+the build id. Verified with fakes: prerequisite composition, alternate provider
+after a failure, memory round trip and ranking, recon capabilities and a
+fingerprint stable per build but different per variant, the real handler
+adopting a verified shell, and a failure that explains all 11 routes.

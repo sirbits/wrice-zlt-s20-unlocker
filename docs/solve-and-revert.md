@@ -10,36 +10,56 @@ A fixed ladder ("try telnet, else ssh, else injection") fails on a stripped
 build in a way that is hard to explain: it reports the last error, not the
 missing capability. The solver is a loop over capabilities instead.
 
-Each capability is a `Step`:
+It starts with recon, then searches for a route.
+
+`zlts20.recon.collect()` is read-only and bounded: which transports listen,
+whether the hidden web surface is served *and* answers, and, over a shell that
+already works, the version, the httpd hash, whether `/tmp` can execute, which
+daemons survived, and where the nv tools are. It returns capability facts plus a
+build fingerprint. Two units of the same build land on the same fingerprint; a
+variant does not.
+
+Each way in is a `Recipe`:
 
 ```python
-agent.Step(name, run, needs=(), risk=2, cost=5.0, pre=None, needs_shell=False)
+agent.Recipe(name, provides, run, requires=(), risk=3, cost=10.0)
 ```
 
+- `provides` is what it yields (`shell`, `exec`, `web`, `at`, ...), `requires`
+  are capabilities that must already be true. That is what makes composition
+  possible: a spawn that needs `exec` plus an upload that provides it is a route
+  even when the build ships no daemon at all.
 - `run(facts)` must prove itself: it returns `StepResult(ok, detail, shell,
-  transport)` and a shell is only set when a command actually ran over it.
-- `needs` names facts the facts object must have marked `yes`; `pre` is an extra
-  predicate, so a step can become possible after an earlier one learned
-  something (a login, a flag).
-- `risk` (1 read-only .. 5 firmware) and `cost` decide ORDER only, never truth.
-- `needs_shell=True` marks steps that are not a way IN (installing files, for
-  example), so they are never counted as a route to a shell.
+  transport, grants)` and a shell only counts when a command ran over it.
+- `risk` (1 read-only .. 5 firmware) and `cost` decide order only, never truth.
 
-The console's four steps, in scored order:
+`agent.Planner` plans backwards from the goal (`shell`), runs the first unmet
+link, and replans after each answer. A provider that fails is replaced by the
+next one that provides the same capability - which is how a build that dropped
+one goform still gets tried on the one it kept. When nothing is left, every
+route that never ran is reported with the capability it wanted, so a stripped
+unit says "needs web, which this unit did not offer" instead of timing out.
 
-| step | what it does | risk |
-| --- | --- | --- |
-| existing daemon | probe telnet/ssh/adb, log in, run `id -u` | 1 |
-| web flag | write the daemon flags over the web API, wait for a port | 2 |
-| at passthrough | `AT+ZTELNET` (or the verbs the box advertises), wait | 3 |
-| injection | one POST, busybox fetched to /tmp, daemon started | 4 |
+`agent.Knowledge` keeps what worked and what did not per build fingerprint
+(`gui/.cache/solve/known.json`). Known-good providers are tried first and
+known-bad ones last, so the second unit of a build starts from the answer. A
+recorded failure lowers priority only: it never marks a route impossible,
+because units on the same firmware still differ in what they answer.
 
-Scoring is certainty per intrusion (`1 / (risk * cost)`), so the cheap safe
-things are always tried before the invasive ones. A failed step is recorded with
-its reason and never repeated in the same run; the report lists the steps that
-ran and, if none worked, one `gap` line per capability saying exactly why. That
-gap list is the actionable part: it names the missing capability instead of
-saying "failed".
+The console's recipes, in scored order:
+
+| recipe | provides | needs | risk |
+| --- | --- | --- | --- |
+| existing daemon | shell | nothing | 1 |
+| web flag | shell | web | 2 |
+| at passthrough | shell | at | 3 |
+| injection: each vector | shell | web | 4 |
+| flag + reboot | shell | web | 5 |
+
+Scoring is certainty per intrusion (`1 / (risk * cost)`), so cheap safe things
+come before invasive ones. Each vector of `INJECT_VECTORS` is its own provider,
+so a dead handler is a fallback rather than the end of the run. `needs_shell` on
+`agent.Step` still keeps non-routes (installing files) out of the ways in.
 
 ## Patch and revert (`zlts20.onbox`)
 
