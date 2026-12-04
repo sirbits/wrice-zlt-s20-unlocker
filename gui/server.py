@@ -1604,15 +1604,16 @@ _HIDDEN = """
     <span id="pgst" class="hint"></span>
   </div>
   <iframe id="frame" src="/index.html"
+    sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-modals allow-downloads"
     style="width:100%;height:72vh;border:1px solid var(--line);background:#fff"></iframe>
 </div>
 <script>
 var FR=document.getElementById('frame');
 function setHash(route){
   if(!route) return;
-  if(route[0]==='#') route=route.slice(1);
-  if(route[0]!=='/') route='/'+route;
-  try{ FR.contentWindow.location.hash=route; }
+  route=String(route).trim().replace(/^#/,'');   // verbatim: #index_status OR #/home
+  if(!route) return;
+  try{ FR.contentWindow.location.hash='#'+route; }
   catch(e){ FR.src='/index.html#'+route; }
 }
 function goPage(){
@@ -1634,6 +1635,8 @@ async function rediscover(){
       sel.appendChild(o);
     });
     st.textContent=(d.count||0)+' pages found'+(d.ok?'':' (limited)');
+    if(sel.options.length){ sel.selectedIndex=0;
+      document.getElementById('pgroute').value=sel.value; setHash(sel.value); }
   }catch(e){ st.textContent='scan failed'; }
 }
 rediscover();
@@ -1740,8 +1743,8 @@ class _Handler(BaseHTTPRequestHandler):
         found = {}
 
         def addr(route, label=""):
-            route = "/" + route.lstrip("/")
-            if len(route) > 1 and route not in found:
+            route = (route or "").strip()
+            if len(route) >= 2 and route not in found:
                 found[route] = label or route.strip("/")
 
         idx = ""
@@ -1770,9 +1773,13 @@ class _Handler(BaseHTTPRequestHandler):
             addr(m.group(2), m.group(1))
         for m in re.finditer(r'#(/[A-Za-z0-9_\-/]{2,})', hay):
             addr(m.group(1))
+        # goahead/classic UI: pages are href="#index_status" style hash links.
+        for m in re.finditer(r'href\s*=\s*["\\\']#!?(/?[A-Za-z0-9_\-]{2,})', hay):
+            addr(m.group(1))
         pages = [{"route": r, "label": l,
                   "hidden": bool(_HID_RE.search(r + " " + l))}
-                 for r, l in sorted(found.items())]
+                 for r, l in found.items()]
+        pages.sort(key=lambda x: (x["hidden"], x["route"].lower()))
         if len(pages) < 3:
             have = {q["route"] for q in pages}
             pages = pages + [p for p in _FALLBACK_PAGES if p["route"] not in have]
