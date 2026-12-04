@@ -1751,70 +1751,100 @@ class _Handler(BaseHTTPRequestHandler):
                 pass
 
     def _hidden_pages(self):
-        """Discover the router's page routes (vendor-hidden ones included)."""
+        """Parse the box's REAL page table from its menu config.
+
+        The UI is a knockout/require.js SPA whose routes live in
+        config/<DEVICE>/menu*.js as {hash,path,level,requireLogin,parent}
+        entries. The visible menu only shows level-1, non-login-gated items, so
+        the hidden / privileged pages are exactly the requireLogin ones and the
+        level>=2 sub-pages (system/* engineering tools). We read DEVICE at
+        runtime and pull that device's menu, so it works on any variant.
+        """
         try:
-            c = self.state.read_client()
+            c = self.state.proxy_client()
         except Exception as e:  # noqa: BLE001
-            return {"ok": False, "error": str(e), "count": len(_FALLBACK_PAGES),
-                    "pages": _FALLBACK_PAGES}
+            return {"ok": False, "error": str(e),
+                    "count": len(_FALLBACK_PAGES), "pages": _FALLBACK_PAGES}
         base = c.base
-        found = {}
 
-        def addr(route, label=""):
-            route = (route or "").strip()
-            if len(route) >= 2 and route not in found:
-                found[route] = label or route.strip("/")
-
-        idx = ""
-        try:
-            idx = c.session.get(base + "/index.html", timeout=c.timeout).text
-        except Exception:  # noqa: BLE001
-            pass
-        srcs = re.findall(r'<script[^>]+src=["\\\']([^"\\\']+)["\\\']', idx)
-        for extra in ("js/config.js", "config/config.js", "config.js",
-                      "js/app.js", "js/main.js", "js/menu.js"):
-            if extra not in srcs:
-                srcs.append(extra)
-        blobs = []
-        for sref in srcs[:14]:
-            u = sref if sref.startswith("http") else base + "/" + sref.lstrip("/")
+        def get(path):
             try:
-                t = c.session.get(u, timeout=c.timeout).text
-                if t:
-                    blobs.append(t[:1500000])
+                r = c.session.get(base + "/" + path.lstrip("/"),
+                                  timeout=c.timeout)
+                if r.status_code == 200 and r.text:
+                    return r.text
             except Exception:  # noqa: BLE001
                 pass
-        hay = idx + "\n" + "\n".join(blobs)
-        for m in re.finditer(
-                r'path\s*:\s*["\\\'](/[A-Za-z0-9_\-/]*)["\\\']'
-                r'(?:[^}]{0,90}?name\s*:\s*["\\\']([A-Za-z0-9_\-]+)["\\\'])?', hay):
-            addr(m.group(1), m.group(2) or "")
-        for m in re.finditer(
-                r'name\s*:\s*["\\\']([A-Za-z0-9_\-]+)["\\\']'
-                r'[^}]{0,90}?path\s*:\s*["\\\'](/[A-Za-z0-9_\-/]*)["\\\']', hay):
-            addr(m.group(2), m.group(1))
-        for m in re.finditer(r'#(/[A-Za-z0-9_\-/]{2,})', hay):
-            addr(m.group(1))
-        # goahead/classic UI: pages are href="#index_status" style hash links.
-        for m in re.finditer(r'href\s*=\s*["\\\']#!?(/?[A-Za-z0-9_\-]{2,})', hay):
-            addr(m.group(1))
-        # goahead/classic ZTE page ids: index_*, setting_*, adv_*, menu_* ...
-        for m in re.finditer(
-                r'["\\\']((?:index|setting|settings|adv|advance|menu|page|'
-                r'factory|debug|engineer|at|net|wan|lan|wifi|wlan|sms|ussd|'
-                r'voip|phone|system|admin|status|upgrade|update|security|dmz|'
-                r'nat|port|firewall|ddns|vpn|qos|device|about|help|tr069|cwmp|'
-                r'sim|pin|apn|band|cell|signal|log|backup|restore|reset)'
-                r'_[A-Za-z0-9_]{1,30})["\\\']', hay):
-            addr(m.group(1))
-        pages = [{"route": r, "label": l,
-                  "hidden": bool(_HID_RE.search(r + " " + l))}
-                 for r, l in found.items()]
-        pages.sort(key=lambda x: (x["hidden"], x["route"].lower()))
-        if len(pages) < 3:
-            have = {q["route"] for q in pages}
-            pages = pages + [p for p in _FALLBACK_PAGES if p["route"] not in have]
-        return {"ok": True, "base": base, "count": len(pages), "pages": pages}
+            return ""
+
+        idx = get("index.html")
+        m = re.search(r"data-main=[\"']([^\"']+)[\"']", idx)
+        root = ""
+        if m and "/" in m.group(1):
+            root = m.group(1).rsplit("/", 1)[0] + "/"
+        roots, seen = [], set()
+        for r in (root, "js/", ""):
+            if r not in seen:
+                seen.add(r); roots.append(r)
+
+        texts, dev, used = [], "", ""
+        for r in roots:
+            cfg = get(r + "config/config.js")
+            if cfg:
+                texts.append(cfg)
+                mm = re.search(r"DEVICE:[\"']([^\"']+)[\"']", cfg)
+                if mm:
+                    dev, used = mm.group(1), r
+                    break
+        if dev:
+            for mf in ("menu", "menu_4ggateway", "menu_pppoe"):
+                tx = get(used + "config/" + dev + "/" + mf + ".js")
+                if tx:
+                    texts.append(tx)
+        for sref in re.findall(r"<script[^>]+src=[\"']([^\"']+)[\"']", idx)[:14]:
+            tx = get(sref)
+            if tx:
+                texts.append(tx[:1500000])
+        hay = idx + "\n" + "\n".join(texts)
+
+        found = {}
+        for em in re.finditer(r"\{[^{}]{0,400}?hash:[\"']#([A-Za-z0-9_\-]+)"
+                              r"[\"'][^{}]{0,400}?\}", hay):
+            entry, name = em.group(0), em.group(1)
+            if name == "login" or name in found:
+                continue
+            pm = re.search(r"path:[\"']([^\"']*)[\"']", entry)
+            lm = re.search(r"level:[\"']?([0-9]+)", entry)
+            rm = re.search(r"requireLogin:(![01]|true|false|[A-Za-z_]\w*)", entry)
+            pr = re.search(r"parent:[\"']#([A-Za-z0-9_\-]+)[\"']", entry)
+            req = True
+            if rm and rm.group(1) in ("!1", "false"):
+                req = False
+            level = lm.group(1) if lm else "1"
+            found[name] = {
+                "route": name, "label": name,
+                "path": pm.group(1) if pm else "",
+                "level": level, "requireLogin": req,
+                "parent": pr.group(1) if pr else "",
+                "hidden": req or level != "1" or bool(pr),
+            }
+
+        if found:
+            pages = list(found.values())
+            pages.sort(key=lambda x: (x["hidden"], x["level"],
+                                      x["route"].lower()))
+            return {"ok": True, "base": base, "device": dev,
+                    "count": len(pages), "pages": pages}
+
+        # No parseable menu table (stripped/Demo variant): loose fallback.
+        for em in re.finditer(r"href\s*=\s*[\"']#!?(/?[A-Za-z0-9_\-]{2,})", hay):
+            r0 = em.group(1)
+            found[r0] = {"route": r0, "label": r0, "path": "", "level": "1",
+                         "requireLogin": False,
+                         "hidden": bool(_HID_RE.search(r0))}
+        pages = list(found.values()) or _FALLBACK_PAGES
+        return {"ok": bool(found), "base": base, "count": len(pages),
+                "pages": pages}
 
     def do_GET(self):
         p = self.path.split("?", 1)[0]
