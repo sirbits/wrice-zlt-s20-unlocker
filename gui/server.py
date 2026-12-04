@@ -1999,8 +1999,17 @@ class _Handler(BaseHTTPRequestHandler):
         pw = self.state.password or ""
         pty = None
         last = None
+        conn_fail = False
         frame_buf = bytearray()
         wsock.settimeout(1.0)
+
+        def _is_conn_fail(e):
+            m = str(e).lower()
+            return any(x in m for x in (
+                "connect to host", "invalid argument", "connection refused",
+                "timed out", "timeout", "no route", "unreachable",
+                "network is", "no ssh client"))
+
         for attempt in range(3):
             try:
                 pty = shmod.connect_ssh_pty(host, port=port, password=pw,
@@ -2008,6 +2017,9 @@ class _Handler(BaseHTTPRequestHandler):
                 break
             except Exception as e:  # noqa: BLE001
                 last = e
+            if _is_conn_fail(last):
+                conn_fail = True      # a password cannot fix a connect failure
+                break
             if attempt == 2:
                 break
             if attempt == 0:
@@ -2025,10 +2037,15 @@ class _Handler(BaseHTTPRequestHandler):
                 except Exception:  # noqa: BLE001
                     pass
         if pty is None:
+            tip = ((" - SSH is not reachable on %d over this link. This box shares "
+                    "192.168.1.1 with the other unit, and the SSH client cannot pin "
+                    "the USB/RNDIS source the way telnet does, so the route and the "
+                    "bind disagree. Use the telnet transport - it is the working one "
+                    "on this unit." % port) if conn_fail else "")
             wsend("\x01" + json.dumps({
                 "fatal": True,
-                "message": "ssh %s:%d: %s" % (
-                    host, port, str(last).replace("\r", " ")[:240])}))
+                "message": "ssh %s:%d: %s%s" % (
+                    host, port, str(last).replace("\r", " ")[:240], tip)}))
             return
         wsend("\r\n[ssh] connected %s:%d (dropbear)\r\n" % (host, port))
         stop = threading.Event()
