@@ -214,6 +214,24 @@ class _State:
             self._authed, self._auth_at, self._auth_err = c, 0.0, ""
             return c
 
+    def proxy_client(self) -> ZltClient:
+        """One stable session for the embedded hidden-pages frame.
+
+        Authenticated when the box is signed in (the precondition for config
+        pages to render and be editable), reusing the cached logged-in client
+        so the device session stays continuous across a page's many reads.
+        Falls back to a single cached anonymous session - never a new client
+        per request, which would reset the session and blank the page body.
+        """
+        try:
+            return self.logged_client()
+        except Exception:  # noqa: BLE001
+            if getattr(self, "_anon_client", None) is None:
+                self._anon_client = ZltClient(
+                    self.device_host, timeout=6.0,
+                    source_ip=self.device_source or None)
+            return self._anon_client
+
     def read_client(self) -> ZltClient:
         """A client for READS: logged in when possible, else anonymous.
 
@@ -1683,7 +1701,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _proxy(self, method="GET"):
         """Reverse-proxy this request to the bound box's own web UI."""
         try:
-            c = self.state.read_client()
+            c = self.state.proxy_client()
         except Exception as e:  # noqa: BLE001
             return self._send(502, ("proxy: no device session: %s" % e).encode())
         base = c.base
@@ -1697,7 +1715,7 @@ class _Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(n) if n > 0 else b""
         fwd = {"Referer": base + "/index.html", "Origin": base,
                "User-Agent": self.headers.get("User-Agent", "wrice")}
-        for h in ("Content-Type", "X-Requested-With", "Cookie", "Accept"):
+        for h in ("Content-Type", "X-Requested-With", "Accept"):
             v = self.headers.get(h)
             if v:
                 fwd[h] = v
@@ -1753,6 +1771,10 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001
             pass
         srcs = re.findall(r'<script[^>]+src=["\\\']([^"\\\']+)["\\\']', idx)
+        for extra in ("js/config.js", "config/config.js", "config.js",
+                      "js/app.js", "js/main.js", "js/menu.js"):
+            if extra not in srcs:
+                srcs.append(extra)
         blobs = []
         for sref in srcs[:14]:
             u = sref if sref.startswith("http") else base + "/" + sref.lstrip("/")
@@ -1775,6 +1797,15 @@ class _Handler(BaseHTTPRequestHandler):
             addr(m.group(1))
         # goahead/classic UI: pages are href="#index_status" style hash links.
         for m in re.finditer(r'href\s*=\s*["\\\']#!?(/?[A-Za-z0-9_\-]{2,})', hay):
+            addr(m.group(1))
+        # goahead/classic ZTE page ids: index_*, setting_*, adv_*, menu_* ...
+        for m in re.finditer(
+                r'["\\\']((?:index|setting|settings|adv|advance|menu|page|'
+                r'factory|debug|engineer|at|net|wan|lan|wifi|wlan|sms|ussd|'
+                r'voip|phone|system|admin|status|upgrade|update|security|dmz|'
+                r'nat|port|firewall|ddns|vpn|qos|device|about|help|tr069|cwmp|'
+                r'sim|pin|apn|band|cell|signal|log|backup|restore|reset)'
+                r'_[A-Za-z0-9_]{1,30})["\\\']', hay):
             addr(m.group(1))
         pages = [{"route": r, "label": l,
                   "hidden": bool(_HID_RE.search(r + " " + l))}
