@@ -306,11 +306,12 @@ def _page(title: str, body: str, dev: str = "") -> bytes:
             '<div class="side-dev"><label style="font-size:9px;color:var(--muted);letter-spacing:1px">DEVICE</label>'
             '<div id="devcur" class="devcur" title="Chosen in the desktop app"></div></div>'
             '<nav><a href="/device"%s>Device</a><a href="/unlock"%s>Unlock</a>'
-            '<a href="/shell"%s>Shell</a><a href="/fs"%s>Files</a>'
+            '<a href="/shell"%s>Shell</a><a href="/solver"%s>Solver</a>'
+            '<a href="/fs"%s>Files</a>'
             '<a href="/firmware"%s>Firmware</a><a href="/tr069"%s>TR-069</a>''<a href="/drivers"%s>Drivers</a><a href="/hidden"%s>Hidden</a></nav>'
             '<div class="side-foot">local console</div></aside>'
             % (on("device controls" in tl), on("unlock" in tl), on("shell" in tl),
-               on("files" in tl), on("firmware" in tl),
+               on("solver" in tl), on("files" in tl), on("firmware" in tl),
                on("069" in title or "ACS" in title), on("drivers" in tl),
                on("hidden" in tl)))
     html = ('<!doctype html><html><head><meta charset="utf-8">'
@@ -521,19 +522,25 @@ gap:14px;flex-wrap:wrap}
 .shellview #term{flex:1;min-height:0;height:auto;width:100%;padding:12px 12px 10px}
 .shellview .sh-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
 font-size:12px;color:var(--muted)}
-.shellview .ai{display:flex;flex-direction:column;gap:6px;
-border-top:1px solid var(--line2);padding-top:9px;min-height:120px;max-height:32vh}
-.shellview .ai-head{display:flex;align-items:center;gap:8px;font:600 10px var(--sans);
-letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
-.shellview .ai-head .grow{flex:1}
-.shellview .ai-log{flex:1;min-height:70px;overflow:auto;background:var(--panel2);
-border:1px solid var(--line2);border-radius:6px;padding:8px 10px;white-space:pre-wrap;
-font:12px/1.5 "Cascadia Mono","JetBrains Mono",Consolas,monospace;color:var(--fg,#b7c0b9)}
-.shellview .ai-row{display:flex;gap:6px}
-.shellview .ai-row input{flex:1;background:var(--panel2);border:1px solid var(--line2);
-border-radius:6px;color:var(--fg,#b7c0b9);padding:7px 9px;
-font:12px "Cascadia Mono","JetBrains Mono",Consolas,monospace}
-.shellview .ai-row input:focus{outline:none;border-color:var(--accent)}
+/* ---- solver view: the planner's own page, full height transcript ---- */
+.solverview{height:100vh;max-width:none;width:100%;margin:0;
+padding:14px 20px 12px;display:flex;flex-direction:column;gap:10px}
+.solverview .sh-head{display:flex;align-items:center;justify-content:space-between;
+gap:14px;flex-wrap:wrap}
+.solverview .sh-head h1{margin:0}
+.solverview .sh-status{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.solverview .ai{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px}
+.solverview .ai-log{flex:1;min-height:0;overflow:auto;background:var(--panel2);
+border:1px solid var(--line2);border-radius:6px;padding:10px 12px;white-space:pre-wrap;
+font:12.5px/1.55 "Cascadia Mono","JetBrains Mono",Consolas,monospace;color:var(--fg,#b7c0b9)}
+.solverview .ai-row{display:flex;gap:6px}
+.solverview .ai-row input{flex:1;background:var(--panel2);border:1px solid var(--line2);
+border-radius:6px;color:var(--fg,#b7c0b9);padding:9px 10px;
+font:12.5px "Cascadia Mono","JetBrains Mono",Consolas,monospace}
+.solverview .ai-row input:focus{outline:none;border-color:var(--accent)}
+.solverview .ai-keys{display:flex;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
+.solverview .ai-keys code{background:var(--panel2);border:1px solid var(--line2);
+padding:2px 6px}
 /* status pill: a coloured dot + label; square to match the console corners */
 .connpill{display:inline-flex;align-items:center;gap:7px;font:600 11px var(--sans);
 padding:5px 11px;border:1px solid var(--line2);
@@ -963,6 +970,63 @@ async function pull(path,dir){
 load('/');
 </script>"""
 
+# The solver's own page: the planner over /ws/solve, nothing else. It shares the
+# recipes and the memory file with Auto solve on the shell page, so it is a
+# second view of one engine, not a second engine.
+_SOLVER = r"""<div class="wrap solverview">
+<div class="sh-head">
+<h1>Solver <span class="tag" id="host" style="vertical-align:middle">...</span></h1>
+<div class="sh-status"><span class="connpill is-off" id="aipill">offline</span></div>
+</div>
+<div class="sub">Ask this unit what it allows before anything is tried. Same recipes, same memory and the
+same rule as Auto solve: a transport only counts once a command ran on it.</div>
+
+<div class="ai">
+<div class="ai-log" id="ailog"></div>
+<div class="ai-row">
+<input id="aiin" autocomplete="off" placeholder="recon, plan, solve, why, learn, help"
+ onkeydown="if(event.key==='Enter'){event.preventDefault();aiSend();}">
+<button class="pri" onclick="aiSend()" title="Send to the planner: same recipes and memory as Auto solve">Send</button>
+<button onclick="aiClear()" title="Clear this transcript">Clear</button>
+</div>
+<div class="ai-keys"><code>recon</code><code>plan</code><code>solve</code><code>why</code>
+<code>build</code><code>learn</code><code>forget</code><code>status</code><code>help</code></div>
+</div>
+</div>
+<script>
+var AI=null;
+function aiPill(t,c){var p=document.getElementById('aipill');if(!p)return;
+  p.textContent=t;p.className='connpill '+(c||'is-off');}
+function aiLog(t){var l=document.getElementById('ailog');if(!l)return;
+  l.textContent+=(l.textContent?'\n':'')+t;l.scrollTop=l.scrollHeight;}
+function aiClear(){var l=document.getElementById('ailog');if(l)l.textContent='';}
+function aiConnect(){
+  if(AI&&(AI.readyState===0||AI.readyState===1))return;
+  aiPill('connecting','is-busy');
+  var ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws/solve');
+  AI=ws;
+  ws.onopen=function(){aiPill('ready','is-on');};
+  ws.onmessage=function(e){if(typeof e.data!=='string')return;
+    if(e.data===''){aiPill('ready','is-on');return;}aiLog(e.data);};
+  ws.onclose=function(){if(AI===ws)AI=null;aiPill('offline','is-off');};
+  ws.onerror=function(){try{ws.close();}catch(x){}};
+}
+function aiPush(t,tries){
+  aiConnect();
+  if(AI&&AI.readyState===1){aiLog('> '+t);aiPill('thinking','is-busy');AI.send(t);return;}
+  if((tries||0)>=6){aiPill('offline','is-off');
+    aiLog('(no socket to the solver; press Send again)');return;}
+  setTimeout(function(){aiPush(t,(tries||0)+1);},400);
+}
+function aiSend(){
+  var i=document.getElementById('aiin');if(!i)return;
+  var t=i.value.trim();if(!t)return;i.value='';aiPush(t,0);
+}
+fetch('/api/host').then(r=>r.json()).then(d=>document.getElementById('host').textContent=d.host);
+aiConnect();
+document.getElementById('aiin').focus();
+</script>"""
+
 _SHELL = r"""<div class="wrap shellview">
 <div class="sh-head">
 <h1>Shell <span class="tag" id="host" style="vertical-align:middle">...</span></h1>
@@ -992,18 +1056,6 @@ _SHELL = r"""<div class="wrap shellview">
 <div class="sh-term">
 <div id="term"></div>
 <button class="sh-clear" onclick="termClear()" title="Clear screen (keeps the session)">Clear</button>
-</div>
-
-<div class="ai">
-<div class="ai-head"><span>Ask the solver</span><span class="sub" id="aistate">idle</span>
-<span class="grow"></span>
-<button onclick="aiClear()" title="Clear this transcript">Clear</button></div>
-<div class="ai-log" id="ailog"></div>
-<div class="ai-row">
-<input id="aiin" autocomplete="off" placeholder="recon, plan, solve, why, learn, help"
- onfocus="aiConnect()" onkeydown="if(event.key==='Enter'){event.preventDefault();aiSend();}">
-<button class="pri" onclick="aiSend()" title="Send to the planner: same recipes and memory as Auto solve">Send</button>
-</div>
 </div>
 
 <div class="sh-foot">
@@ -1184,35 +1236,6 @@ async function listVectors(){
   }catch(e){term.write('\r\n\x1b[31m[vectors] '+String(e)+'\x1b[0m\r\n');}
   term.focus();
 }
-// --- solver socket: ask the planner about this unit --------------------
-// one line out, an answer streamed back. Same recipes, same memory and the
-// same rule as Auto solve: a transport only counts once a command ran on it.
-var AI=null;
-function aiState(t){var s=document.getElementById('aistate');if(s)s.textContent=t;}
-function aiLog(t){var l=document.getElementById('ailog');if(!l)return;
-  l.textContent+=(l.textContent?'\n':'')+t;l.scrollTop=l.scrollHeight;}
-function aiClear(){var l=document.getElementById('ailog');if(l)l.textContent='';}
-function aiConnect(){
-  if(AI&&(AI.readyState===0||AI.readyState===1))return;
-  var ws=new WebSocket((location.protocol==='https:'?'wss':'ws')+'://'+location.host+'/ws/solve');
-  AI=ws;aiState('connecting');
-  ws.onopen=function(){aiState('ready');};
-  ws.onmessage=function(e){if(typeof e.data!=='string')return;
-    if(e.data===''){aiState('ready');return;}aiLog(e.data);};
-  ws.onclose=function(){if(AI===ws)AI=null;aiState('offline');};
-  ws.onerror=function(){try{ws.close();}catch(x){}};
-}
-function aiPush(t,tries){
-  aiConnect();
-  if(AI&&AI.readyState===1){aiLog('> '+t);aiState('thinking...');AI.send(t);return;}
-  if((tries||0)>=6){aiState('offline');aiLog('(no socket to the solver; press Send again)');return;}
-  setTimeout(function(){aiPush(t,(tries||0)+1);},400);
-}
-function aiSend(){
-  var i=document.getElementById('aiin');if(!i)return;
-  var t=i.value.trim();if(!t)return;i.value='';aiPush(t,0);
-}
-
 async function patchBox(){
   var msg='Patch this box?\n\nInstalls the vendor files this firmware\'s own boot scripts call but this build omits (telnetd, dropbear, rc.sshd), setting each path from the unit hooks rather than a model list, then sets the enable flags those hooks read and starts the daemons now.'
     +'\n\nThe files are the vendor binaries shipped in the app payload, unchanged and hash-checked on the unit. A build that already has them is left untouched.';
@@ -1964,6 +1987,9 @@ class _Handler(BaseHTTPRequestHandler):
                                   self.state.device_host))
         elif p == "/shell":
             self._send(200, _page("Device shell", _SHELL,
+                                  self.state.device_host))
+        elif p == "/solver":
+            self._send(200, _page("Solver", _SOLVER,
                                   self.state.device_host))
         elif p == "/fs":
             self._send(200, _page("Files", _FILES, self.state.device_host))

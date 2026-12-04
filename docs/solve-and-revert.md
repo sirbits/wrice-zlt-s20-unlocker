@@ -65,10 +65,11 @@ so a dead handler is a fallback rather than the end of the run. `needs_shell` on
 
 Auto solve is one click that runs to the end. The same engine also has a mouth:
 `GET /ws/solve` upgrades to a WebSocket, and every text frame is one command,
-answered with one line per frame and a blank line to end the answer. The panel
-under the terminal in the shell view uses it (`Ask the solver`), and it shares
-the recipes, the memory file and the rule that a transport only counts once a
-command ran on it - so a typed `solve` and the button cannot disagree.
+answered with one line per frame and a blank line to end the answer. The
+`Solver` page (`/solver`, its own entry in the sidebar) talks to it over a full
+height transcript, and it shares the recipes, the memory file and the rule that
+a transport only counts once a command ran on it - so a typed `solve` and the
+Auto solve button cannot disagree.
 
 | command | what it does |
 | --- | --- |

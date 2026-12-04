@@ -558,3 +558,17 @@ a login-prompt session gives exactly the no-shell reading) and live: `recon` in
 `/ws/solve` on the connected unit reported tools telnetd/busybox/dropbear/wget/
 tftp, `/tmp exec yes`, capabilities daemon + exec + web + web_pages, and `plan`
 kept the route at the existing daemon.
+
+## 2026-12-04 - the solver gets its own page
+
+The `Ask the solver` panel lived under the terminal in the shell view, which
+made one page carry two jobs and cost the terminal height. It is now `/solver`,
+its own entry in the sidebar between Shell and Files, with the transcript
+filling the page, a state pill (ready, thinking, offline) and the command list
+as keys under the input. The shell view goes back to just the terminal and its
+buttons; `/ws/solve` is unchanged, and the page speaks to the same assistant,
+recipes and memory as Auto solve.
+
+Verified in the running console: `/solver` renders standalone and answers
+`help` over the socket, `/shell` keeps the full height terminal with no leftover
+panel, and both pages show the sidebar item highlighted for their own route.
