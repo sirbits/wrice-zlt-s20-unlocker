@@ -193,15 +193,27 @@ class _State:
         return (None, None)
 
     def ensure_box_password(self):
-        """Make the active password THIS box's saved one; clear a stale latch.
+        """Make the active password THIS box's saved one and sign in once.
 
         Fixes the console inheriting another box's password at startup (which
         left the proxied web UI anonymous, so login-gated pages rendered blank).
+        Forces exactly ONE login attempt per box per process when still
+        anonymous - so a latch left by a PRIOR box's failed login cannot keep
+        the frame logged out, yet a genuinely wrong password can never loop the
+        5-try lockout.
         """
         un, pw = self._persisted_creds(self.cred_key())
-        if pw and pw != self.password:
-            self.username = un or self.username
-            self.password = pw
+        if not pw:
+            return
+        changed = pw != self.password
+        self.username = un or self.username
+        self.password = pw
+        tried = getattr(self, "_proxy_login_tried", None)
+        if tried is None:
+            tried = self._proxy_login_tried = set()
+        key = self.cred_key()
+        if changed or (self._authed is None and key not in tried):
+            tried.add(key)
             with self.login_lock:
                 self._authed, self._auth_at, self._auth_err = None, 0.0, ""
 
