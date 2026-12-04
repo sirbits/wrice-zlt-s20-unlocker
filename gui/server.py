@@ -202,20 +202,33 @@ class _State:
         the frame logged out, yet a genuinely wrong password can never loop the
         5-try lockout.
         """
-        un, pw = self._persisted_creds(self.cred_key())
-        if not pw:
+        key = self.cred_key()
+        # What the user typed THIS session (in-memory creds set by /api/login)
+        # is authoritative and is never overridden by a saved value. The app's
+        # saved credential is used only as a fallback when nothing has been
+        # typed and no password is active yet.
+        un, pw = self._creds.get(key, (None, None))
+        if pw is None and self.password is None:
+            un, pw = self._persisted_creds(key)
+        if pw and pw != self.password:
+            self.username = un or self.username
+            self.password = pw
+            with self.login_lock:
+                self._authed, self._auth_at, self._auth_err = None, 0.0, ""
+        if not self.password:
             return
-        changed = pw != self.password
-        self.username = un or self.username
-        self.password = pw
+        # One sign-in attempt per (box, password) when anonymous: a stale latch
+        # can't keep us logged out, yet a wrong password can never loop the
+        # lockout, and a newly typed password always gets a fresh try.
         tried = getattr(self, "_proxy_login_tried", None)
         if tried is None:
             tried = self._proxy_login_tried = set()
-        key = self.cred_key()
-        if changed or (self._authed is None and key not in tried):
-            tried.add(key)
+        sig = (key, self.password)
+        if self._authed is None and sig not in tried:
+            tried.add(sig)
             with self.login_lock:
-                self._authed, self._auth_at, self._auth_err = None, 0.0, ""
+                if self._authed is None:
+                    self._auth_at, self._auth_err = 0.0, ""
 
     def client(self) -> ZltClient:
         c = ZltClient(self.device_host, timeout=6.0,
