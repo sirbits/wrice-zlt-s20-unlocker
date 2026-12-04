@@ -170,6 +170,41 @@ class _State:
         un, pw = self._creds.get(self.cred_key(), ("admin", None))
         self.username, self.password = un, pw
 
+    def _persisted_creds(self, key):
+        """(user, pw) the desktop app saved for this box, or (None, None).
+
+        The app persists per-box credentials in gui/.cache/creds.json keyed
+        "host|source"; reading them here lets the console reuse the session the
+        user already established instead of prompting for a second login.
+        """
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            ".cache", "creds.json")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                d = json.load(fh)
+        except Exception:  # noqa: BLE001
+            return (None, None)
+        rec = d.get("%s|%s" % key)
+        if isinstance(rec, dict):
+            return (rec.get("u") or "admin", rec.get("p") or None)
+        if isinstance(rec, (list, tuple)) and len(rec) > 1:
+            return (rec[0] or "admin", rec[1] or None)
+        return (None, None)
+
+    def ensure_box_password(self):
+        """Make the active password THIS box's saved one; clear a stale latch.
+
+        Fixes the console inheriting another box's password at startup (which
+        left the proxied web UI anonymous, so login-gated pages rendered blank).
+        """
+        un, pw = self._persisted_creds(self.cred_key())
+        if pw and pw != self.password:
+            self.username = un or self.username
+            self.password = pw
+            with self.login_lock:
+                self._authed, self._auth_at, self._auth_err = None, 0.0, ""
+
     def client(self) -> ZltClient:
         c = ZltClient(self.device_host, timeout=6.0,
                       source_ip=self.device_source or None)
@@ -223,6 +258,7 @@ class _State:
         Falls back to a single cached anonymous session - never a new client
         per request, which would reset the session and blank the page body.
         """
+        self.ensure_box_password()
         try:
             return self.logged_client()
         except Exception:  # noqa: BLE001
