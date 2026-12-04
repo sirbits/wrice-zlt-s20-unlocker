@@ -1621,7 +1621,7 @@ _HIDDEN = """
     <button onclick="rediscover()">Re-scan</button>
     <span id="pgst" class="hint"></span>
   </div>
-  <iframe id="frame" src="/index.html"
+  <iframe id="frame" src="/index.html#index_status"
     sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-modals allow-downloads"
     style="width:100%;height:72vh;border:1px solid var(--line);background:#fff"></iframe>
 </div>
