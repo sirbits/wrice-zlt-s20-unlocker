@@ -46,16 +46,17 @@ WIN_W, WIN_H = 400, 311
 CLAY = "#fdfaf7"
 # The tint of the window glass behind the page's gutters, per theme, as
 # (red, green, blue, opacity without blur, opacity with blur). Opacity 0 is
-# fully clear, 1 is solid. 0.10 leaves the gutters 90% see-through, the
-# owner's chosen level: a cool silver hint in light mode, a slate hint in
-# dark. The page adds a very faint sheen on top (index.html, body).
-GLASS_TINT = {"light": (226, 231, 239, 0.10, 0.10),
-              "dark": (21, 25, 31, 0.10, 0.10)}
+# fully clear, 1 is solid. Light mode is a solid white gutter, dark mode a
+# black gutter at 0.2 opacity (mostly see-through). The page adds a very faint sheen on top (index.html,
+# body).
+GLASS_TINT = {"light": (255, 255, 255, 0.95, 0.95),
+              "dark": (0, 0, 0, 0.3, 0.3)}
 # The 1px outline Windows draws around the window, per theme, as (red, green,
-# blue). Taken from the dark end of the page's tile hairline, so the frame
-# and the tiles inside it read as one family: a cool steel in light mode, a
-# lifted slate in dark.
-WINDOW_BORDER = {"light": (154, 166, 182), "dark": (84, 94, 110)}
+# blue). Same 1px in both modes (DWM border); only the colour differs. Light
+# mode is a deep bronze (#7d5a26): the same warm-brass family but dark enough
+# to stand out clearly as a frame against the now-solid white gutter. Dark
+# mode is a quiet dark slate (#2a303a) to match the dark theme.
+WINDOW_BORDER = {"light": (25, 120, 120), "dark": (42, 48, 58)}
 # Shared between the page's theme switch (Api.set_theme, an API thread) and
 # the window setup (_round_corners): the current theme, and a callable that
 # re-applies the glass once the window exists.
@@ -85,6 +86,7 @@ class Api:
         self._locked = False                   # router reports login lockout
         self._lock = threading.Lock()
         self._server = None                    # lazy local management server
+        self._snap_cache = (0.0, None)          # (monotonic, dict): 2s UI read cache
         # Which box, and over which local link. The box is chosen here and its
         # data always pulls through its own interface (RNDIS over RNDIS, LAN
         # over LAN, Wi-Fi over Wi-Fi), even when two boxes share 192.168.1.1.
@@ -258,29 +260,32 @@ class Api:
         The shell terminal and the ACS console do not fit a 386px window, so
         they live in the user's own browser, served from 127.0.0.1.
         """
-        import webbrowser
+        import webbrowser, os as _os, sys as _sys
         try:
             url = self._ensure_server()
             full = url + path
             opened = False
-            try:
-                opened = bool(webbrowser.open(full))
-            except Exception:  # noqa: BLE001
-                opened = False
-            if not opened:
+            # On Windows os.startfile is the reliable way to open the default
+            # browser from a packaged app; webbrowser.open can report success
+            # while doing nothing there, which is why this button looked dead.
+            if _sys.platform.startswith("win"):
                 try:
-                    import os as _os
-                    _os.startfile(full)   # Windows fallback
+                    _os.startfile(full)          # noqa: S606
                     opened = True
                 except Exception:  # noqa: BLE001
                     opened = False
+            if not opened:
+                try:
+                    opened = bool(webbrowser.open(full))
+                except Exception:  # noqa: BLE001
+                    opened = False
             print("management console:", full)
-            if opened:
-                self._alert("Opened the web console in your browser.")
-            else:
-                self._alert("Could not open a browser. Open this URL manually: " + full)
+            self._alert(("Opened the web console in your browser:\n" + full)
+                        if opened else
+                        ("Could not open a browser automatically.\n"
+                         "Open this address manually:\n" + full))
         except Exception as e:  # noqa: BLE001
-            self._alert(f"Could not start management server: {e}")
+            self._alert("Could not start the web console: %s" % e)
 
     def _ensure_server(self) -> str:
         if self._server is not None and getattr(self._server, "_httpd", None) is not None:
@@ -372,6 +377,10 @@ class Api:
         tries through the login box (:meth:`set_password`).
         """
         with self._lock:
+            now = time.monotonic()
+            if (not full and self._snap_cache[1] is not None
+                    and now - self._snap_cache[0] < 2.0):
+                return self._snap_cache[1]   # serve stacked refreshes from cache
             try:
                 c = self._ensure_client()
                 web = devices.read_web_config(c)
@@ -424,6 +433,8 @@ class Api:
                 if full:
                     snap["camouflage"] = devices.camouflage_report(info)
                     snap["capabilities"] = devices.resolve_capabilities(info)
+                    return snap
+                self._snap_cache = (now, snap)
                 return snap
             except Exception as e:  # noqa: BLE001
                 return {"status": f"Error: {e}", "reachable": False}
@@ -500,6 +511,7 @@ def _round_corners(window) -> None:
 
     ACCENT_ENABLE_TRANSPARENTGRADIENT = 2
     ACCENT_ENABLE_BLURBEHIND = 3
+    ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
 
     def blur_allowed() -> bool:
         """True when Windows' "Transparency effects" setting is on.
@@ -517,11 +529,13 @@ def _round_corners(window) -> None:
         except Exception:  # noqa: BLE001
             return False
 
-    # Blur-behind rather than acrylic: acrylic makes dragging lag on
-    # Windows 11. DWM only blurs with "Transparency effects" on; with it off
-    # every blur mode comes out solid, so the plain tint is the only option.
+    # Acrylic blur-behind gives a real frosted-glass gutter (blur + a faint
+    # white veil from the tint). DWM only blurs with "Transparency effects" on;
+    # with it off every blur mode comes out solid, so fall back to the plain
+    # tint. Acrylic can make dragging lag a touch on Windows 11; switch this to
+    # ACCENT_ENABLE_BLURBEHIND if that bothers you.
     blur = blur_allowed()
-    state = ACCENT_ENABLE_BLURBEHIND if blur else ACCENT_ENABLE_TRANSPARENTGRADIENT
+    state = ACCENT_ENABLE_ACRYLICBLURBEHIND if blur else ACCENT_ENABLE_TRANSPARENTGRADIENT
     accent = ACCENT_POLICY(state, 2, 0, 0)
     comp = COMPOSITION_ATTR(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p),
                             ctypes.sizeof(accent))

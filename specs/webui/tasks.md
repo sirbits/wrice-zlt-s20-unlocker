@@ -39,3 +39,9 @@ four candidate nits are fixed (see Done).
 2. Pick a task. Read just that view's `_NAME` template + its handler.
 3. Edit, validate (python ast + `python3 specs/webui/check.py` then node --check),
    commit with a lowercase area prefix, push. No attribution, author sirbits only.
+
+## 2026-12-04 fixes
+- [x] shell: ssh connect-failure no longer loops on password; points to telnet
+- [x] app: console (bottom rail) button dead on Windows -> os.startfile first, never silent
+- [x] app: snapshot 2s cache stops stacked refreshes (pywebviewready+timeout+pick) hammering device
+- [ ] box2 web password: separate unit + patched -> read/reset via telnet 4719 shell (not a code bug)
