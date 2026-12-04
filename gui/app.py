@@ -87,6 +87,7 @@ class Api:
         self._lock = threading.Lock()
         self._server = None                    # lazy local management server
         self._snap_cache = (0.0, None)          # (monotonic, dict): 2s UI read cache
+        self._console_win = None               # in-app console window, reused
         # Which box, and over which local link. The box is chosen here and its
         # data always pulls through its own interface (RNDIS over RNDIS, LAN
         # over LAN, Wi-Fi over Wi-Fi), even when two boxes share 192.168.1.1.
@@ -260,14 +261,43 @@ class Api:
         The shell terminal and the ACS console do not fit a 386px window, so
         they live in the user's own browser, served from 127.0.0.1.
         """
-        import webbrowser, os as _os, sys as _sys
         try:
             url = self._ensure_server()
             full = url + path
+        except Exception as e:  # noqa: BLE001
+            return self._alert("Could not start the web console: %s" % e)
+
+        # Open INSIDE the app as a native webview window - never the system
+        # browser. The console (shell, ACS, hidden pages) needs more room than
+        # the 386px launcher, so it gets its own larger, resizable window; the
+        # hidden-pages view then embeds the device pages in-frame within it.
+        win = getattr(self, "_console_win", None)
+        if win is not None:
+            try:
+                win.load_url(full)
+                try:
+                    win.show()
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            except Exception:  # noqa: BLE001 - window was closed; make a new one
+                self._console_win = None
+        try:
+            win = webview.create_window(
+                "wrice console", url=full,
+                width=1180, height=800, min_size=(900, 600),
+                background_color="#ffffff", text_select=True)
+            self._console_win = win
+            try:
+                win.events.closed += lambda: setattr(self, "_console_win", None)
+            except Exception:  # noqa: BLE001
+                pass
+            print("management console (in-app):", full)
+            return
+        except Exception as e:  # noqa: BLE001
+            # Last resort only if a native window cannot be created.
+            import webbrowser, os as _os, sys as _sys
             opened = False
-            # On Windows os.startfile is the reliable way to open the default
-            # browser from a packaged app; webbrowser.open can report success
-            # while doing nothing there, which is why this button looked dead.
             if _sys.platform.startswith("win"):
                 try:
                     _os.startfile(full)          # noqa: S606
@@ -279,13 +309,9 @@ class Api:
                     opened = bool(webbrowser.open(full))
                 except Exception:  # noqa: BLE001
                     opened = False
-            print("management console:", full)
-            self._alert(("Opened the web console in your browser:\n" + full)
-                        if opened else
-                        ("Could not open a browser automatically.\n"
-                         "Open this address manually:\n" + full))
-        except Exception as e:  # noqa: BLE001
-            self._alert("Could not start the web console: %s" % e)
+            self._alert(("Could not open an in-app window (%s).\n" % e) + (
+                "Opened it in your browser instead:\n" + full if opened
+                else "Open this address manually:\n" + full))
 
     def _ensure_server(self) -> str:
         if self._server is not None and getattr(self._server, "_httpd", None) is not None:
