@@ -123,3 +123,47 @@ class Writes:
     def login_lock(self, lock_code: str) -> Dict:
         """goformId=loginLock(lockCode)."""
         return self.c.post("loginLock", lockCode=lock_code)
+
+    def set_device_mode(self, mode: str = "user") -> Dict:
+        """goformId=SET_DEVICE_MODE (goahead zte_mgmt_set_devicemode).
+
+        Switches the engineering device mode (debug_enable in user|debug|factory).
+        'user' is the normal runtime mode: it restores the standard USB gadget
+        (rndis,diag,adb,acm). This is the way OUT of amt, whose USB composition is
+        acm,diag only (PID_AMT=0201) - that drops RNDIS/web, which is why amt looks
+        like a brick. 'amt' is intentionally refused here: entering it is what the
+        recovery is for, and from a live session it only ever makes things worse.
+        """
+        mode = (mode or "user").strip().lower()
+        if mode == "amt":
+            raise ValueError("refusing to set amt mode (drops RNDIS/web; bricks)")
+        if mode not in ("user", "debug", "factory"):
+            raise ValueError("unknown device mode %r" % mode)
+        return self.c.post("SET_DEVICE_MODE", debug_enable=mode)
+
+    # -- TR-069 (HIDDEN goforms: handled by goahead, absent from service.js) --
+
+    def set_tr069_config(self, acs_url: str, *, username: str = "",
+                         password: str = "", auth: str = "0",
+                         enable: bool = True) -> Dict:
+        """goformId=setTR069Config - the HIDDEN ACS setter (verified live).
+
+        The stock UI exposes no tr069 write goform, but goahead handles this one
+        and it passes the goform whitelist, so the ACS URL CAN be set over the
+        plain web API with no shell/injection/config.bin. Sets tr069_ServerURL
+        (+ server creds + ACS auth) and enables TR-069. Apply with a reboot or a
+        netcwmpd restart (onbox.restart_cwmp). Fields: acsUrl / acsUsername /
+        acsPassword / acsAuth / tr069Enable.
+        """
+        return self.c.post("setTR069Config", acsUrl=acs_url, acsUsername=username,
+                           acsPassword=password, acsAuth=auth,
+                           tr069Enable="1" if enable else "0")
+
+    def restart_tr069(self) -> Dict:
+        """goformId=restartTr069 - restart the CWMP client over the web API.
+
+        Observed to return result=failure on this build (may be blacklisted or
+        need the CPE in a particular state); prefer onbox.restart_cwmp over the
+        shell, or a reboot, to apply a changed ACS URL.
+        """
+        return self.c.post("restartTr069")

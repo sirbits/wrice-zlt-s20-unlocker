@@ -15,6 +15,7 @@ dependencies = ["requests>=2.31"]
 
 [project.optional-dependencies]
 shell = ["paramiko>=3.4"]
+config = ["pycryptodome>=3.20"]  # encrypted config.bin (type 0 decodes without it)
 usb = ["pyserial>=3.5"]
 build = ["pyinstaller>=6.6"]
 gui = ["pywebview>=5.0"]

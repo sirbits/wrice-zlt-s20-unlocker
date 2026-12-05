@@ -17,3 +17,24 @@ dumps/
 AmtTool.zip
 AmtTool/
 *.exe
+
+# pushed device files (keep the README, not the binaries)
+gui/push-files/*
+!gui/push-files/README.md
+gui/.cache/
+
+# device keys (never commit)
+keys/
+
+# recon notes — keep LOCAL, do not push to GitHub (for now)
+docs/box2-demo-recon.md
+docs/device-variants.md
+docs/AMT.md
+docs/ssh-enable-vectors.md
+
+# device-data outputs (local only, never push)
+tools/box2-diag.txt
+tools/box2-apply-log.txt
+
+# device partition backups (local only, never push)
+backups/

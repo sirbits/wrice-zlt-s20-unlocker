@@ -1,0 +1,52 @@
+; ZLT S20 - real COM ports via Microsoft's inbox usbser.sys.
+;
+; Binds box2's AT (MI_04), diag/LOG (MI_02) and modem (MI_05) interfaces to the
+; Windows inbox serial driver usbser.sys, so they appear as standard COM ports
+; (Ports class). usbser.sys is Microsoft-signed and HVCI/Memory-Integrity
+; compatible, so unlike the old ZXIC COM drivers it loads with no yellow
+; triangle, no reboot and no end-user configuration. ADB (MI_03) stays on WinUSB;
+; RNDIS (MI_00) stays on the inbox network driver. Both boxes present the same
+; PID_0582 composite, so one package serves both.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = Ports
+ClassGuid   = {4D36E978-E325-11CE-BFC1-08002BE10318}
+Provider    = %MFG%
+CatalogFile = zte_usbser.cat
+DriverVer   = 12/02/2026,1.0.0.1
+PnpLockdown = 1
+
+[Manufacturer]
+%MFG% = Models, NTamd64
+
+[Models.NTamd64]
+%DESC_AT%    = Usbser_Install, USB\VID_19D2&PID_0582&MI_04
+%DESC_DIAG%  = Usbser_Install, USB\VID_19D2&PID_0582&MI_02
+%DESC_MODEM% = Usbser_Install, USB\VID_19D2&PID_0582&MI_05
+
+[Usbser_Install.NT]
+Include = mdmcpq.inf
+CopyFiles = FakeModemCopyFileSection
+AddReg = Usbser_AddReg
+
+[Usbser_Install.NT.Services]
+AddService = usbser, 0x00000002, Usbser_Service
+
+[Usbser_Service]
+DisplayName   = "Microsoft USB Serial Driver"
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\usbser.sys
+
+[Usbser_AddReg]
+HKR,,EnumPropPages32,,"MsPorts.dll,SerialPortPropPageProvider"
+
+[Strings]
+; Default interface names used by the device's own ZXIC inf (AT=MI_04,
+; LOG=MI_02); MI_05 had no name there, so it gets the matching convention.
+MFG         = "ZXIC"
+DESC_AT     = "AT Interface"
+DESC_DIAG   = "LOG Interface"
+DESC_MODEM  = "Modem Interface"
