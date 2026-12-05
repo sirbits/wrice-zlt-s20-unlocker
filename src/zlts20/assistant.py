@@ -67,7 +67,12 @@ class Assistant:
         except Exception as e:  # noqa: BLE001 - recon never kills the session
             found = {"errors": [str(e)], "caps": {}, "ports": {}, "web": {}}
         self.found = found or {}
-        facts.build = self.found.get("fingerprint") or ""
+        if self.knowledge is not None:
+            # Keying by the image also carries over anything remembered under
+            # the older, live-state keys, so a build is never orphaned.
+            facts.build = self.knowledge.adopt(self.found)
+        else:
+            facts.build = self.found.get("fingerprint") or ""
         for cap, on in (self.found.get("caps") or {}).items():
             if on:
                 facts.grant(cap)
@@ -238,7 +243,9 @@ class Assistant:
         if self.knowledge is None or self.facts is None:
             return
         try:
-            self.knowledge.record(self.facts.build, res)
+            from . import recon
+            self.knowledge.record(self.facts.build, res,
+                                  ident=recon.identity(self.found))
             self.knowledge.save()
         except Exception:  # noqa: BLE001 - memory is a bonus
             pass

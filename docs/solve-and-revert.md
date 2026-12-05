@@ -16,8 +16,13 @@ It starts with recon, then searches for a route.
 whether the hidden web surface is served *and* answers, and, over a shell that
 already works, the version, the httpd hash, whether `/tmp` can execute, which
 daemons survived, and where the nv tools are. It returns capability facts plus a
-build fingerprint. Two units of the same build land on the same fingerprint; a
-variant does not.
+build fingerprint taken from the image alone: the version it reports, the web
+server binary and its hash, and the static pages it serves. Ports and the
+surviving tool set are deliberately not in it, because the solver changes them -
+a unit that got telnet turned on would otherwise hash as a different build and
+never find its own memory. Two units of the same build land on the same
+fingerprint; a variant does not. A recon with no image evidence at all (pages
+only) yields no fingerprint, rather than a key every build would share.
 
 Each way in is a `Recipe`:
 
@@ -44,7 +49,11 @@ unit says "needs web, which this unit did not offer" instead of timing out.
 (`gui/.cache/solve/known.json`). Known-good providers are tried first and
 known-bad ones last, so the second unit of a build starts from the answer. A
 recorded failure lowers priority only: it never marks a route impossible,
-because units on the same firmware still differ in what they answer.
+because units on the same firmware still differ in what they answer. Records
+written under the older, live-state fingerprint are found by regenerating every
+port and tool combination that key could have had and moved under the image's
+key on the next recon, so nothing already learned is orphaned; each record keeps
+the parts it was hashed from (`id`) and where it came from (`migrated_from`).
 
 The console's recipes, in scored order:
 

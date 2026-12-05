@@ -3660,7 +3660,6 @@ class _Handler(BaseHTTPRequestHandler):
         facts = agent.Facts(host=st.device_host,
                             source_ip=st.device_source or "")
         found = self._solver_recon()
-        facts.build = found.get("fingerprint") or ""
         for cap, on in (found.get("caps") or {}).items():
             if on:
                 facts.grant(cap)
@@ -3669,6 +3668,8 @@ class _Handler(BaseHTTPRequestHandler):
             facts.note("recon: %s" % err)
 
         knowledge = agent.Knowledge(self._solve_knowledge_path(), log=say)
+        facts.build = knowledge.adopt(found)
+        ident = recon.identity(found)
         if facts.build:
             seen = knowledge.for_build(facts.build)
             if seen.get("chain"):
@@ -3683,16 +3684,24 @@ class _Handler(BaseHTTPRequestHandler):
         if res.get("ok"):
             self._adopt_shell(res["shell"], res["transport"])
             try:
-                deeper = recon.collect(host=st.device_host,
+                # The same web session as the pre-solve recon, so the identity
+                # this records under is the one the next run will look for.
+                deeper = recon.collect(client=st.client, host=st.device_host,
                                        source_ip=st.device_source or None,
                                        shell=res["shell"])
-                if deeper.get("fingerprint"):
-                    facts.build = deeper["fingerprint"]
-                    say("build: %s" % deeper["fingerprint"])
+                deeper_build = knowledge.adopt(deeper)
+                if deeper_build and deeper_build != facts.build:
+                    # The richer recon names the build the earlier one could not;
+                    # move what was just learned with it instead of stranding it.
+                    knowledge.migrate(deeper_build, [facts.build])
+                    facts.build = deeper_build
+                if deeper_build:
+                    ident = recon.identity(deeper)
+                    say("build: %s" % deeper_build)
             except Exception:  # noqa: BLE001 - post-solve recon is a bonus
                 pass
         try:
-            knowledge.record(facts.build, res)
+            knowledge.record(facts.build, res, ident=ident)
             knowledge.save()
         except Exception as e:  # noqa: BLE001 - memory never breaks a solve
             say("memory: not saved (%s)" % type(e).__name__)

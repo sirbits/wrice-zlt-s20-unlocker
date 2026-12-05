@@ -208,12 +208,78 @@ class Knowledge:
 
         return sorted(recipes, key=key)
 
-    def record(self, build: str, result: Dict[str, Any]) -> None:
+    def adopt(self, found: Dict[str, Any]) -> str:
+        """Key this unit by its firmware and carry older keys over.
+
+        A record written under the old fingerprint named a live state, not a
+        build, so it is looked up by every key that state could have had and
+        moved under the image's own key. The migration is saved at once: what
+        was already learned must survive even if this run never gets a shell.
+        """
+        from . import recon
+        build = recon.fingerprint(found)
+        if not build:
+            return ""
+        try:
+            moved = self.migrate(build, recon.legacy_keys(found))
+            if moved:
+                self.save()
+                self._log("memory: moved %d older record(s) to build %s"
+                          % (moved, build))
+        except Exception as e:  # noqa: BLE001 - memory never blocks a solve
+            self._log("memory: could not migrate (%s)" % type(e).__name__)
+        return build
+
+    def migrate(self, build: str, legacy: Iterable[str] = ()) -> int:
+        """Move records keyed by an older fingerprint under `build`.
+
+        Nothing is dropped: worked/failed names are unioned (the old failure
+        text wins only where the new record has none), and the old key stays
+        listed as `migrated_from` so a record can still be traced.
+        """
+        if not build:
+            return 0
+        self.load()
+        builds = self.data.setdefault("builds", {})
+        moved = 0
+        for old in legacy:
+            rec = builds.get(old)
+            if old == build or not isinstance(rec, dict):
+                continue
+            target = builds.setdefault(build, {})
+            worked = list(target.get("worked") or [])
+            for name in rec.get("worked") or []:
+                if name not in worked:
+                    worked.append(name)
+            target["worked"] = worked
+            failed = dict(target.get("failed") or {})
+            for name, why in (rec.get("failed") or {}).items():
+                failed.setdefault(name, why)
+            target["failed"] = failed
+            for key in ("chain", "transport", "solved_at"):
+                if key not in target and rec.get(key) is not None:
+                    target[key] = rec[key]
+            target["runs"] = (int(target.get("runs") or 0)
+                              + int(rec.get("runs") or 0))
+            target["seen"] = max(int(target.get("seen") or 0),
+                                 int(rec.get("seen") or 0))
+            target["migrated_from"] = sorted(
+                set(list(target.get("migrated_from") or []) + [old]))
+            del builds[old]
+            moved += 1
+        return moved
+
+    def record(self, build: str, result: Dict[str, Any],
+               ident: Optional[Dict[str, str]] = None) -> None:
         if not build:
             return
         self.load()
         builds = self.data.setdefault("builds", {})
         rec = builds.setdefault(build, {})
+        if ident:
+            # The parts the key was hashed from, so a later fingerprint change
+            # can re-key this record without re-deriving it from a unit.
+            rec["id"] = dict(ident)
         rec["seen"] = int(time.time())
         rec["runs"] = int(rec.get("runs") or 0) + 1
         worked = list(rec.get("worked") or [])

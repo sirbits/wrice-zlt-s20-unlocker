@@ -572,3 +572,39 @@ recipes and memory as Auto solve.
 Verified in the running console: `/solver` renders standalone and answers
 `help` over the socket, `/shell` keeps the full height terminal with no leftover
 panel, and both pages show the sidebar item highlighted for their own route.
+
+## 2026-12-05 - the build fingerprint names the image, not the live state
+
+`recon.fingerprint` hashed the listening ports and the surviving tool set along
+with the version, the httpd binary and its hash. Every one of those live parts
+changes when the solver works: turning telnet on, installing a daemon. So a unit
+that had just been unlocked hashed as a new build, and the memory it built up
+(`gui/.cache/solve/known.json`) could never be found again.
+
+The key is now `recon.identity` + a hash: the version string the image reports,
+the web server path and md5, and the static pages the image serves. Ports and
+tools stay in the recon output (they are capabilities, and recipes use them) but
+no longer in the identity. Recon with no image evidence - pages only - returns an
+empty fingerprint instead of one key shared by every build.
+
+Records written under the old key are migrated, not dropped: `recon.legacy_keys`
+regenerates every ports/tools combination the old hash could have had for this
+unit (also with and without the image evidence an older recon may have lacked),
+and `Knowledge.adopt` moves any record found under one of them to the new key,
+unioning worked/failed, summing runs and keeping the old key as `migrated_from`.
+The migration is saved immediately, so it survives a solve that then fails. New
+records also store the identity parts as `id`, so a future change can re-key them
+without a live unit.
+
+`_shell_solve` now runs its post-solve recon with the same web session as the
+pre-solve one - it used to omit the client, so the recorded key could differ from
+the one the next run looked for - and moves a record made under the coarser key
+when the deeper recon can name the build.
+
+Verified with fakes: the same image hashes the same with and without ports and
+tools (and with different tools), a different md5 or page set changes it, an
+image-less recon gives no key, the old key of every port/tool combination is in
+`legacy_keys`, and a legacy record with chain/failed/worked/runs migrates onto
+the new key, is not lost on a second run, and keeps ranking. Live migration of
+the existing record happens on the next recon of that unit, since the old key
+cannot be re-derived without the identity parts it never stored.

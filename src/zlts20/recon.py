@@ -8,7 +8,8 @@ survive. Every probe is a read, is bounded, and fails into `errors` rather than
 ending the run.
 
 Nothing in this module writes to the unit. `collect()` returns plain data; the
-fingerprint it computes is what lets the solver remember a build.
+fingerprint it computes is what lets the solver remember a build, and it is
+taken from the image, never from the live state a solve is about to change.
 """
 
 from __future__ import annotations
@@ -137,26 +138,84 @@ def collect(client=None, host: str = "", *, source_ip: Optional[str] = None,
     return out
 
 
-def fingerprint(found: Dict[str, Any]) -> str:
-    """A short, stable id for a build, from what it runs, not what it is called.
+def identity(found: Dict[str, Any]) -> Dict[str, str]:
+    """The firmware's own identity: what the image is, not what it is doing.
 
-    Version strings are reused across variants and stripped units often lose
-    them, so the image hash and the surviving tool set carry the identity. Two
-    units of the same build land on the same key; a variant does not.
+    Only artifacts the image owns go in here - the version string it reports,
+    the web server binary and its hash, and the static pages it serves. Ports
+    and the surviving tool set are deliberately left out: the solver opens a
+    transport and installs a daemon, so a unit that was just unlocked would
+    hash as a different build and could never find its own memory again.
     """
     sh = found.get("shell") or {}
-    parts = [
-        str(found.get("version") or "")[:80],
-        str(sh.get("httpd_md5") or ""),
-        str(sh.get("httpd") or ""),
-        ",".join(sorted(k for k, v in (sh.get("tools") or {}).items() if v)),
-        ",".join(sorted(str(p) for p, on in (found.get("ports") or {}).items() if on)),
-        "pages" if (found.get("web") or {}).get("pages") else "nopages",
-    ]
+    pages = (found.get("web") or {}).get("pages") or []
+    if isinstance(pages, str):
+        pages = [pages]
+    return {
+        "version": str(found.get("version") or "")[:80],
+        "httpd_md5": str(sh.get("httpd_md5") or ""),
+        "httpd": str(sh.get("httpd") or ""),
+        "pages": ",".join(sorted(str(p) for p in pages if p)),
+    }
+
+
+def _key(parts: List[str]) -> str:
     blob = "|".join(parts)
     if not blob.strip("|"):
         return ""
     return hashlib.sha1(blob.encode("utf-8", "replace")).hexdigest()[:12]
+
+
+def fingerprint(found: Dict[str, Any]) -> str:
+    """A short, stable id for a build, from its image alone.
+
+    The same unit keeps this key before and after a solve, with telnet on or
+    off, with or without an installed daemon. It is empty when nothing of the
+    image was read: pages alone are shared by every build, so a key made from
+    them would put unrelated units in one memory.
+    """
+    ident = identity(found)
+    if not (ident["version"] or ident["httpd_md5"]):
+        return ""
+    return _key([ident["version"], ident["httpd_md5"], ident["httpd"],
+                 ident["pages"]])
+
+
+def legacy_keys(found: Dict[str, Any]) -> List[str]:
+    """Every key the old fingerprint could have produced for this unit.
+
+    Until now the key also hashed the listening ports and the surviving tools,
+    so one build was remembered under as many keys as it had states: a unit
+    that later got telnet turned on stopped finding what it had already
+    learned. Migration needs those old keys, so every combination of ports and
+    tools is regenerated (with and without the image evidence the old recon may
+    have lacked) and the result is used only to look records up, once.
+    """
+    ident = identity(found)
+    # The old recon may have been web-only or shell-only, so a part the old hash
+    # took from a read is also tried absent.
+    pages = ["pages", "nopages"] if ident["pages"] else ["nopages", "pages"]
+    tools = [name for name, _paths in TOOLS]
+    port_names = ["telnet", "ssh", "adb"]
+    versions = [ident["version"]]
+    images = [(ident["httpd_md5"], ident["httpd"])]
+    if ident["version"]:
+        versions.append("")
+    if ident["httpd_md5"]:
+        images.append(("", ""))
+    out = set()
+    for version in versions:
+        for md5, httpd in images:
+            for t_bits in range(1 << len(tools)):
+                kept = ",".join(sorted(tools[i] for i in range(len(tools))
+                                       if t_bits >> i & 1))
+                for p_bits in range(1 << len(port_names)):
+                    up = ",".join(sorted(port_names[i] for i in range(len(port_names))
+                                         if p_bits >> i & 1))
+                    for page in pages:
+                        out.add(_key([version, md5, httpd, kept, up, page]))
+    out.discard("")
+    return sorted(out)
 
 
 def summary(found: Dict[str, Any]) -> str:
